@@ -16,8 +16,8 @@ sha256_check() {
 # Если install.sh запущен через curl ... | sh без локального репозитория:
 if [ ! -d "root" ] || [ ! -d "htdocs" ]; then
 	say "Загрузка luci-vless-selective..."
-	TMP_DIR="/tmp/vless-install-$$"
-	rm -rf "$TMP_DIR" && mkdir -p "$TMP_DIR"
+	TMP_DIR="$(mktemp -d /tmp/vless-install.XXXXXX 2>/dev/null || echo "/tmp/vless-install-$$")"
+	mkdir -p "$TMP_DIR"
 	# Версию можно закрепить: VLESS_VERSION=1.3.8 sh install.sh (тег v1.3.8)
 	if [ -n "$VLESS_VERSION" ]; then
 		DL_BASE="https://github.com/timfdelfi/luci-vless-selective/releases/download/v${VLESS_VERSION%%-*}"
@@ -167,7 +167,7 @@ free_kb="$(df -k /overlay 2>/dev/null | awk 'NR==2{print $4}')"
 [ -n "$free_kb" ] && [ "$free_kb" -lt 30000 ] && warn "Свободного места мало (${free_kb} КБ). sing-box занимает около 20–35 МБ."
 
 say "Устанавливаю зависимости ($PM)"
-DEPS="sing-box kmod-tun curl jq ca-bundle ip-full nftables"
+DEPS="sing-box kmod-tun curl jq ca-bundle ip-full nftables kmod-nft-queue kmod-nfnetlink-queue"
 if [ "$PM" = apk ]; then
 	apk update >/dev/null 2>&1
 	for p in $DEPS; do apk info -e "$p" >/dev/null 2>&1 || apk add "$p" || warn "Не удалось установить $p"; done
@@ -238,7 +238,7 @@ for f in /usr/bin/vless /usr/bin/vless-discord /usr/libexec/rpcd/vless /etc/init
 	/usr/share/vless/parse.jq /usr/share/vless/build.jq /usr/share/vless/presets.jq \
 	/usr/share/vless/lib/util.sh /usr/share/vless/lib/validate.sh /usr/share/vless/lib/settings.sh /usr/share/vless/lib/discord.sh /usr/share/vless/lib/cron.sh /usr/share/vless/lib/subscriptions.sh \
 	/usr/share/vless/lib/lifecycle.sh /usr/share/vless/lib/net.sh /usr/share/vless/lib/selective.sh /usr/share/vless/lib/probe.sh /usr/share/vless/lib/status.sh \
-	/usr/share/rpcd/acl.d/luci-vless-selective.json; do
+	/usr/share/rpcd/acl.d/luci-vless-selective.json /usr/share/luci/menu.d/luci-vless-selective.json /www/luci-static/resources/view/vless/main.js; do
 	[ -s "$f" ] || missing="$missing $f"
 done
 if [ -n "$missing" ]; then

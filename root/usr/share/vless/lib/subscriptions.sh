@@ -34,12 +34,12 @@ sub_curl() {
 	local ua; ua="$(cfg user_agent "$VLESS_UA_DEFAULT")"
 	case "$ua" in
 		Happ/*|vless/*)
-			curl -sSL -m 10 --connect-timeout 5 -A "$ua" \
+			curl -sSL --proto =http,https --proto-redir =http,https -m 10 --connect-timeout 5 -A "$ua" \
 				-H "X-Device-Os: Android" -H "X-Ver-Os: $VLESS_ANDROID_VER" \
 				-H "X-Device-Model: $VLESS_DEVICE_MODEL" -H "X-Device-Locale: ru" \
 				-H "X-Hwid: $(get_hwid)" "$@" ;;
 		*)
-			curl -sSL -m 10 --connect-timeout 5 -A "$ua" "$@" ;;
+			curl -sSL --proto =http,https --proto-redir =http,https -m 10 --connect-timeout 5 -A "$ua" "$@" ;;
 	esac
 }
 
@@ -56,8 +56,8 @@ fetch_url() {
 # «Ваш клиент VPN не поддерживается» или «Достигнут лимит устройств»
 is_stub() {
 	[ "$1" -le 2 ] || return 1
-	jq -r '.name // empty' "$RUN/new.jsonl" 2>/dev/null | tr 'A-Z' 'a-z' |
-		grep -qE 'не поддерж|не подде|unsupported|not supported|update (your )?(app|client)|обновите|устарел|лимит|limit|превышен'
+	jq -r '.name // empty' "$RUN/new.jsonl" 2>/dev/null |
+		grep -qiE 'не поддерж|не подде|unsupported|not supported|update (your )?(app|client)|обновите|устарел|лимит|limit|превышен'
 }
 
 # base64 без регулярных выражений: на многих роутерах jq собран без Oniguruma.
@@ -145,7 +145,7 @@ hdr() { # hdr FILE NAME
 }
 
 add_sub() { # add_sub URL
-	local url="$1" sid body hf title info n now
+	local url="$1" sid body hf title info n now http_code
 	sid="$(printf '%s' "$url" | md5sum | cut -c1-8)"
 	body="$RUN/sub.body"; hf="$RUN/sub.hdr"
 	if ! fetch_url "$url" "$body" "$hf"; then
@@ -153,19 +153,27 @@ add_sub() { # add_sub URL
 		rm -f "$body" "$hf"
 		return 1
 	fi
+	http_code="$(awk '/HTTP\/[123]/ { code=$2 } END { print code }' "$hf" 2>/dev/null)"
+	if [ -n "$http_code" ] && [ "$http_code" -ge 400 ] 2>/dev/null; then
+		json_err "Сервер подписки вернул ошибку HTTP $http_code. Проверьте ссылку и активность аккаунта."
+		rm -f "$body" "$hf"
+		return 1
+	fi
 	n="$(body_to_tsv "$body" | ingest "$sid")"
 	if [ "$n" -gt 0 ] && is_stub "$n"; then
 		local stub_name
 		stub_name="$(jq -r '.name // empty' "$RUN/new.jsonl" 2>/dev/null | head -n1)"
-		json_err "Панель подписки вернула заглушку «${stub_name:-не поддерживается}». Проверьте User-Agent в «Настройки → DNS и сеть» (должен быть вида Happ/4.6.1) или лимит устройств в подписке (HWID роутера: $(get_hwid))."
+		json_err "Панель подписки вернула заглушку «${stub_name:-не поддерживается}». Проверьте User-Agent в «Настройки → DNS и сеть» (должен быть вида $VLESS_UA_DEFAULT) или лимит устройств в подписке (HWID роутера: $(get_hwid))."
 		rm -f "$body" "$hf" "$RUN/new.jsonl"
 		return 1
 	fi
 	if [ "$n" -eq 0 ]; then
 		json_err "Подписка загружена, но в ней не найдено серверов. Проверьте ссылку.$(pe="$(parse_err)"; [ -n "$pe" ] && echo " Ошибка разбора: $pe")"
+		rm -f "$body" "$hf" "$RUN/new.jsonl"
 		return 1
 	fi
 	merge_servers "$sid" replace
+	rm -f "$RUN/new.jsonl"
 
 	title="$(hdr "$hf" profile-title)"
 	case "$title" in base64:*) title="$(printf '%s' "${title#base64:}" | b64dec)" ;; esac
@@ -194,10 +202,12 @@ add_links() { # add_links TEXT
 	n="$(body_to_tsv "$RUN/links.in" | ingest manual)"
 	rm -f "$RUN/links.in"
 	if [ "$n" -eq 0 ]; then
+		rm -f "$RUN/new.jsonl"
 		json_err "Не удалось распознать ссылку. Поддерживаются vless://, vmess://, trojan://, ss://, hysteria2://, hysteria:// и адреса подписок (https://…).$(pe="$(parse_err)"; [ -n "$pe" ] && echo " Ошибка разбора: $pe")"
 		return 1
 	fi
 	merge_servers manual append
+	rm -f "$RUN/new.jsonl"
 	total="$(jq '[.[]|select(.source=="manual")]|length' "$SERVERS")"
 	upsert_source "$(jq -n -c --argjson n "$total" --argjson now "$(date +%s)" '{id:"manual",kind:"manual",name:"Мои ключи",updated:$now,count:$n}')"
 	jq -n -c --argjson n "$n" '{ok:true,kind:"manual",source:"manual",name:"Мои ключи",added:$n}'
@@ -242,19 +252,21 @@ cmd_add() {
 	lcnt="$(printf '%s\n' "$text" | wc -l)"
 	if [ "$lcnt" -eq 1 ] && printf '%s' "$text" | grep -qE '^https?://[^[:space:]]+$'; then
 		res="$(add_sub "$text")"
-	elif printf '%s\n' "$text" | grep -qE '^https?://'; then
+	elif printf '%s\n' "$text" | grep -qE '^[[:space:]]*https?://'; then
 		# Несколько строк, содержащих ссылки на подписки (или смесь с ключами)
-		local sub_urls link_lines total_added=0 sub_ok=0 last_sub_res="" links_res="" u
-		sub_urls="$(printf '%s\n' "$text" | grep -E '^https?://[^[:space:]]+$')"
-		link_lines="$(printf '%s\n' "$text" | grep -vE '^https?://')"
-		for u in $sub_urls; do
+		local link_lines total_added=0 sub_ok=0 last_sub_res="" links_res="" u norm_text
+		norm_text="$(printf '%s\n' "$text" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+		printf '%s\n' "$norm_text" | grep -E '^https?://[^[:space:]]+$' > "$RUN/sub_urls.tmp"
+		link_lines="$(printf '%s\n' "$norm_text" | grep -vE '^https?://')"
+		while IFS= read -r u; do
 			[ -n "$u" ] || continue
 			last_sub_res="$(add_sub "$u")"
 			if [ "$(printf '%s' "$last_sub_res" | jq -r '.ok')" = "true" ]; then
 				sub_ok=$((sub_ok + 1))
 				total_added=$((total_added + $(printf '%s' "$last_sub_res" | jq -r '.added // 0')))
 			fi
-		done
+		done < "$RUN/sub_urls.tmp"
+		rm -f "$RUN/sub_urls.tmp"
 		if [ -n "$link_lines" ] && printf '%s\n' "$link_lines" | grep -q '://'; then
 			links_res="$(add_links "$link_lines")"
 			if [ "$(printf '%s' "$links_res" | jq -r '.ok')" = "true" ]; then
@@ -298,9 +310,14 @@ cmd_refresh() { # refresh [ID]
 	done
 	after="$(md5sum < "$SERVERS")"
 	# выбранный сервер мог исчезнуть
-	local sel; sel="$(cfg selected auto)"
+	local sel asel
+	sel="$(cfg selected auto)"
 	if [ "$sel" != "auto" ] && [ "$(jq --arg s "$sel" '[.[]|select(.id==$s)]|length' "$SERVERS")" = "0" ]; then
 		uci set vless.main.selected=auto; uci commit vless
+	fi
+	asel="$(cfg ai_selected same)"
+	if [ "$asel" != "same" ] && [ "$asel" != "auto" ] && [ "$(jq --arg s "$asel" '[.[]|select(.id==$s)]|length' "$SERVERS")" = "0" ]; then
+		uci set vless.main.ai_selected=same; uci commit vless
 	fi
 	[ "$before" != "$after" ] && restart_if_running
 	jq -n -c --argjson ok "$ok" --argjson fail "$fail" --arg e "${last:-}" '{ok:($fail==0),updated:$ok,failed:$fail,error:$e}'
@@ -310,6 +327,7 @@ cmd_refresh() { # refresh [ID]
 # Раньше ошибка просто терялась вместе с stdout, и сломанная подписка выглядела
 # как «давно не обновлялось» без всяких признаков.
 cmd_update_all() {
+	rotate_log
 	local r
 	r="$(cmd_refresh all)"
 	[ "$(printf '%s' "$r" | jq -r '.ok')" = "true" ] && return 0
@@ -341,7 +359,7 @@ remove_abort() {
 }
 
 cmd_remove() { # remove ID (источник или одиночный сервер)
-	local id="$1" sel tx="$RUN/remove.$$" ssrc f source_count server_count
+	local id="$1" sel asel tx="$RUN/remove.$$" ssrc f source_count server_count
 	echo "$id" | grep -qE '^[0-9a-z]{4,8}$' || { json_err "Некорректный id"; return 1; }
 	source_count="$(jq --arg id "$id" '[.[]|select(.id==$id)]|length' "$SOURCES")" ||
 		{ json_err "Не удалось прочитать список подписок"; return 1; }

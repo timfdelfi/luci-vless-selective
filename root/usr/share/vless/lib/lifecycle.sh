@@ -16,12 +16,13 @@ resolve_vpn_targets() {
 	pids=""
 	while IFS="$TAB" read -r host typ port; do
 		[ -n "$host" ] && [ -n "$port" ] || continue
+		case "$host" in *:*) continue ;; esac
 		proto=tcp; case "$typ" in hysteria2|hysteria|tuic|wireguard) proto=udp ;; esac
 		if echo "$host" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
 			echo "$host $proto $port" >> "$out.tmp"
 		else
 			( $to nslookup "$host" "$bs" 2>/dev/null | awk '/^Name:/{f=1;next} f&&/^Address/{print}' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' |
-				while read -r ip; do echo "$ip $proto $port"; done > "$RUN/res/$(printf '%s' "$host$port" | md5sum | cut -c1-12)" ) &
+				while read -r ip; do echo "$ip $proto $port"; done > "$RUN/res/$(printf '%s' "$host:$proto:$port" | md5sum | cut -c1-12)" ) &
 			pids="$pids $!"
 			join_jobs
 		fi
@@ -102,12 +103,12 @@ cmd_disconnect() {
 	jq -n -c '{ok:true}'
 }
 
-rotate_log() { # если лог больше 5 МБ — обрезаем, оставляя последние 200 строк
+rotate_log() { # если лог больше 2 МБ — обрезаем, оставляя последние 200 строк
 	local f="$RUN/sing-box.log"
 	[ -f "$f" ] || return 0
 	local size
 	size="$(wc -c < "$f" 2>/dev/null || echo 0)"
-	[ "$size" -gt 5242880 ] 2>/dev/null || return 0
+	[ "$size" -gt 2097152 ] 2>/dev/null || return 0
 	tail -n 200 "$f" > "$f.tmp" 2>/dev/null && mv "$f.tmp" "$f"
 }
 
@@ -127,7 +128,7 @@ cmd_run() {
 	# добавил бы их после остановки службы, уведя трафик в мёртвый туннель.
 	( net_up ) >/dev/null 2>&1 &
 	printf '%s\n' "$!" > "$RUN/net_up.pid"
-	exec sing-box run -D "$RUN" -c "$CONFIG"
+	exec sing-box run -D "$RUN" -c "$CONFIG" 2>>"$RUN/sing-box.log"
 }
 
 # ---------------------------------------------------------------- автозагрузка sing-box
@@ -166,16 +167,24 @@ singbox_arch_candidates() {
 	esac
 }
 
-sb_extract() { # sb_extract URL DEST_DIR — потоковая загрузка и распаковка без сохранения архива в RAM
-	curl -fsSL -m 90 --connect-timeout 10 "$1" 2>/dev/null | tar -xzf - -C "$2" 2>/dev/null && return 0
+sb_download() { # sb_download URL ФАЙЛ — скачать напрямую, а если не вышло и VPN поднят — через него
+	curl -fsSL -m 120 --connect-timeout 10 -o "$2" "$1" 2>/dev/null && return 0
 	if is_running; then
-		curl -fsSL -m 120 --connect-timeout 10 -x "socks5h://127.0.0.1:$MIXED_PORT" "$1" 2>/dev/null | tar -xzf - -C "$2" 2>/dev/null && return 0
+		curl -fsSL -m 120 --connect-timeout 10 -x "socks5h://127.0.0.1:$MIXED_PORT" -o "$2" "$1" 2>/dev/null && return 0
 	fi
 	return 1
 }
 
+# sb_release_json ФАЙЛ — данные релиза sing-box из GitHub API (с контрольными суммами).
+# Тег можно закрепить: VLESS_SINGBOX_TAG=v1.12.0 vless fetch-core
+sb_release_json() {
+	local api="https://api.github.com/repos/SagerNet/sing-box/releases/latest"
+	[ -n "${VLESS_SINGBOX_TAG:-}" ] && api="https://api.github.com/repos/SagerNet/sing-box/releases/tags/$VLESS_SINGBOX_TAG"
+	sb_download "$api" "$1" && jq -e '.tag_name' "$1" >/dev/null 2>&1
+}
+
 cmd_fetch_core() { # fetch-core [force]
-	local archs tag ver found="" w="/tmp/sb-fetch-$$" c url bin_dir="/usr/bin"
+	local archs tag ver found="" w c url name want have bin_dir="${VLESS_BIN_DIR:-/usr/bin}"
 	archs="$(singbox_arch_candidates)"
 	[ -n "$archs" ] || { json_err "Не удалось определить архитектуру роутера ($(uname -m 2>/dev/null))"; return 1; }
 
@@ -192,38 +201,54 @@ cmd_fetch_core() { # fetch-core [force]
 		ver="$(sb_version)"
 		local maj min
 		maj="${ver%%.*}"; min="${ver#*.}"; min="${min%%.*}"
-		if [ "${maj:-0}" -ge 1 ] && [ "${min:-0}" -ge 12 ]; then
+		if [ "${maj:-0}" -gt 1 ] || { [ "${maj:-0}" -eq 1 ] && [ "${min:-0}" -ge 12 ]; }; then
 			jq -n -c --arg ver "$ver" '{ok:true,already_installed:true,version:$ver}'
 			return 0
 		fi
 	fi
 
+	w="$(mktemp -d /tmp/sb-fetch.XXXXXX 2>/dev/null || echo "/tmp/sb-fetch-$$")"
 	mkdir -p "$w"
-	# Получаем версию релиза (через API или Location-редирект)
-	tag="$(curl -fsSL -m 10 "https://api.github.com/repos/SagerNet/sing-box/releases/latest" 2>/dev/null | jq -r '.tag_name // empty' 2>/dev/null)"
-	[ -n "$tag" ] || tag="$(curl -sI -m 10 "https://github.com/SagerNet/sing-box/releases/latest" 2>/dev/null | grep -i '^Location:' | sed -E 's#.*tag/(v?[^[:space:]\r\n]+).*#\1#' | head -n1)"
-	[ -n "$tag" ] || tag="v1.14.4"
+	# Релиз и sha256 берём из GitHub API: sing-box ставится под root, поэтому
+	# непроверенный архив не устанавливаем и запасной версии «с потолка» нет.
+	sb_release_json "$w/release.json" || {
+		rm -rf "$w"
+		json_err "Не удалось получить данные релиза sing-box (лимит GitHub API или нет сети). Повторите позже."
+		return 1
+	}
+	tag="$(jq -r '.tag_name' "$w/release.json")"
 	ver="${tag#v}"
 
 	for c in $archs; do
 		rm -rf "$w/extract"
 		mkdir -p "$w/extract"
-		url="https://github.com/SagerNet/sing-box/releases/download/${tag}/sing-box-${ver}-${c}.tar.gz"
-		if sb_extract "$url" "$w/extract"; then
-			found="$(find "$w/extract" -name sing-box -type f 2>/dev/null | head -n1)"
-			[ -n "$found" ] || continue
-			chmod 755 "$found"
-			if "$found" version >/dev/null 2>&1; then
-				break
-			else
-				found=""
-			fi
+		name="sing-box-${ver}-${c}.tar.gz"
+		want="$(jq -r --arg n "$name" '.assets[]? | select(.name==$n) | .digest // empty' "$w/release.json" 2>/dev/null)"
+		want="${want#sha256:}"
+		[ -n "$want" ] || continue
+		url="https://github.com/SagerNet/sing-box/releases/download/${tag}/${name}"
+		rm -f "$w/sb.tar.gz"
+		sb_download "$url" "$w/sb.tar.gz" || continue
+		have="$(sha256sum "$w/sb.tar.gz" 2>/dev/null | awk '{print $1}')"
+		if [ -z "$have" ] || [ "$have" != "$want" ]; then
+			logger -t vless "fetch-core: контрольная сумма $name не совпала, архив отброшен" 2>/dev/null
+			continue
+		fi
+		tar -xzf "$w/sb.tar.gz" -C "$w/extract" 2>/dev/null || continue
+		rm -f "$w/sb.tar.gz"
+		found="$(find "$w/extract" -name sing-box -type f 2>/dev/null | head -n1)"
+		[ -n "$found" ] || continue
+		chmod 755 "$found"
+		if "$found" version >/dev/null 2>&1; then
+			break
+		else
+			found=""
 		fi
 	done
 
 	if [ -z "$found" ]; then
 		rm -rf "$w"
-		json_err "Не удалось загрузить работающий бинарник sing-box для архитектуры: $archs"
+		json_err "Не удалось загрузить проверенный бинарник sing-box для архитектуры: $archs (или не совпала контрольная сумма)"
 		return 1
 	fi
 

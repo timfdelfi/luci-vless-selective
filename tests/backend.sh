@@ -131,10 +131,22 @@ t "подписка: остаток трафика и срок" "$r" '[.sources[
 sid="$(printf '%s' "$r" | jq -r '[.sources[]|select(.kind=="sub")][0].id')"
 sv="$(printf '%s' "$r" | jq -r --arg s "$sid" '[.servers[]|select(.source==$s)][0].id')"
 $H remove "$sv" >/dev/null
+sid_srv2="$(printf '%s' "$r" | jq -r --arg s "$sid" '[.servers[]|select(.source==$s)][1].id')"
+printf '%s' "{\"ai_selected\":\"$sid_srv2\"}" | $H set >/dev/null
 r="$($H refresh "$sid")"
 t "refresh: ok" "$r" '.ok==true and .updated==1 and .failed==0'
 r="$($H state)"
 t "refresh: удалённый пользователем сервер не вернулся" "$r" "([.servers[]|select(.source==\"$sid\")]|length)==6"
+# Если выбранный ai_selected сервер пропал из подписки, refresh должен сбросить ai_selected в same
+$H add 'vless://22222222-2222-3333-4444-555555555555@only-ai.example.com:443?security=tls#OnlyAI' >/dev/null
+only_ai_id="$($H state | jq -r '[.servers[]|select(.server=="only-ai.example.com")][0].id')"
+printf '%s' "{\"ai_selected\":\"$only_ai_id\"}" | $H set >/dev/null
+$H remove "$only_ai_id" >/dev/null
+t "remove: пропавший ai_selected сбрасывается в same" "$($H settings)" '.ai_selected=="same"'
+# Проверка сброса ai_selected именно в cmd_refresh при исчезновении сервера
+printf '%s' "{\"ai_selected\":\"dead0099\"}" | $H set >/dev/null
+$H refresh "$sid" >/dev/null
+t "refresh: пропавший ai_selected сбрасывается в same" "$($H settings)" '.ai_selected=="same"'
 r="$($H add 'vless://add/http://127.0.0.1:18765/sub')"
 t "add: ссылка-обёртка vless://add/… распознана" "$r" '.ok==true and .kind=="sub"'
 $H remove "$sid" >/dev/null
@@ -240,6 +252,10 @@ imp="$(printf '%s' "$exp" | $H import)"
 t "import: успешное восстановление из экспорта" "$imp" '.ok==true'
 imp_bad="$(printf '%s' '{"invalid":1}' | $H import)"
 t "import: отклонение невалидного файла" "$imp_bad" '.ok==false'
+imp_ssrf="$(printf '%s' '{"sources":[{"id":"deadbeef","url":"file:///etc/passwd"}]}' | $H import)"
+t "import: отклонение file:// в URL подписки" "$imp_ssrf" '.ok==false'
+imp_trav="$(printf '%s' '{"servers":[{"id":"../../x","server":"1.2.3.4","supported":true}]}' | $H import)"
+t "import: отклонение path traversal в id сервера" "$imp_trav" '.ok==false'
 
 echo "== rpcd-плагин"
 $RP list | jq -e 'has("connect") and has("set") and has("ping") and has("ping-direct")' >/dev/null && ok "list: валидный JSON с методами" || bad "list"
@@ -261,15 +277,23 @@ r="$(echo '{}' | $RP call nope)"
 t "call: неизвестный метод" "$r" '.ok==false'
 
 echo "== выборочная маршрутизация"
-printf '%s' '{"scope":"selected","presets":["telegram","youtube"],"proxy_domains":["example.net","203.0.113.7","*.foo.org"],"mode":"all","devices":[]}' | $H set >/dev/null
+printf '%s' '{"scope":"selected","presets":["telegram","youtube"],"proxy_domains":["example.net","203.0.113.7","*.foo.org","MySite.COM"],"direct_domains":["youtube.com"],"mode":"all","devices":[]}' | $H set >/dev/null
 L="$($H selective-lists)"
 printf '%s\n' "$L" | grep -qx 'D t.me' && ok "списки: домен пресета telegram" || bad "списки: домен пресета telegram"
 printf '%s\n' "$L" | grep -qx 'C 149.154.160.0/20' && ok "списки: подсеть пресета telegram" || bad "списки: подсеть пресета telegram"
-printf '%s\n' "$L" | grep -qx 'D youtube.com' && ok "списки: пресет youtube" || bad "списки: пресет youtube"
+printf '%s\n' "$L" | grep -qx 'D youtube.com' && bad "списки: исключение direct_domains вырезано" || ok "списки: исключение direct_domains вырезано"
 printf '%s\n' "$L" | grep -qx 'D example.net' && ok "списки: свой домен" || bad "списки: свой домен"
+printf '%s\n' "$L" | grep -qx 'D mysite.com' && ok "списки: домен в нижнем регистре" || bad "списки: домен в нижнем регистре"
 printf '%s\n' "$L" | grep -qx 'C 203.0.113.7' && ok "списки: свой IP попадает в подсети" || bad "списки: свой IP попадает в подсети"
 printf '%s\n' "$L" | grep -qx 'D foo.org' && ok "списки: звёздочка *. снимается" || bad "списки: звёздочка *. снимается"
 printf '%s\n' "$L" | grep -q 'discord' && bad "списки: невыбранный пресет не попадает" || ok "списки: невыбранный пресет не попадает"
+r="$($H test-route 'https://MySite.COM/login')"
+t "test-route: свой домен с верхним регистром -> proxy" "$r" '.ok==true and .route=="proxy"'
+r="$($H test-route '[2001:db8::1]:443')"
+t "test-route: IPv6 с портом разбирается корректно" "$r" '.ok==true and .target=="2001:db8::1"'
+r="$($H test-route 'evil.com@127.0.0.1')"
+t "test-route: некорректный адрес отклонён" "$r" '.ok==false'
+printf '%s' '{"direct_domains":[]}' | $H set >/dev/null
 # Набор vpn4 объявлен ipv4_addr: одна IPv6-запись раньше роняла nft add element
 # целиком и отключала ВСЕ подсети разом.
 printf '%s' '{"scope":"selected","presets":["telegram"],"proxy_domains":["example.net","2001:db8::/32"],"mode":"all","devices":[]}' | $H set >/dev/null
@@ -279,6 +303,7 @@ printf '%s\n' "$L" | grep -q '2001:db8' && bad "IPv6 попал в набор ip
 printf '%s\n' "$L" | grep -qx 'C 95.161.64.0/20' && ok "новый диапазон Telegram на месте" || bad "нет диапазона 95.161.64.0/20"
 N="$($H selective-nft)"
 printf '%s\n' "$N" | grep -q 'meta mark set 0x64' && ok "nft: правило пометки есть" || bad "nft: правило пометки есть"
+printf '%s\n' "$N" | grep -q 'chain dot_fwd' && printf '%s\n' "$N" | grep -q 'tcp dport 853 reject' && ok "nft: блокировка DoT в forward-цепочке" || bad "nft: блокировка DoT"
 if command -v nft >/dev/null 2>&1 && printf '%s\n' "$N" | nft -c -f - >/dev/null 2>&1; then ok "nft: синтаксис принят nft -c"
 else echo "  --   nft -c недоступен здесь, проверка синтаксиса пропущена"; fi
 printf '%s' '{"mode":"include","devices":["192.168.1.50"]}' | $H set >/dev/null
@@ -298,6 +323,10 @@ t "test-route: локальный IP -> direct" "$r" '.ok==true and .route=="dir
 printf '%s' '{"scope":"all","bypass_ru":true,"ai_selected":"same"}' | $H set >/dev/null
 r="$($H test-route 'https://yandex.ru/search')"
 t "test-route: .ru сервис -> direct" "$r" '.ok==true and .route=="direct"'
+r="$($H test-route 'https://custom-site.ru/page')"
+t "test-route: произвольный .ru домен -> direct" "$r" '.ok==true and .route=="direct"'
+r="$($H test-route 'myforum.su')"
+t "test-route: домен зоны .su -> direct" "$r" '.ok==true and .route=="direct"'
 r="$($H test-route 'api.openai.com')"
 t "test-route: ИИ при ai_selected=same -> proxy" "$r" '.ok==true and .route=="proxy" and .is_ai==true'
 first_id="$($H state | jq -r '.servers[0].id // empty')"
@@ -310,6 +339,13 @@ r="$(printf '%s' '{"target":"claude.ai"}' | VLESS_BIN="$W/bin/vless" $RP call te
 t "rpcd call test-route: проксируется" "$r" '.ok==true and .route=="ai-proxy" and .target=="claude.ai"'
 r="$($H test-route 'CLAUDE.AI')"
 t "test-route: регистр приводится к нижнему" "$r" '.ok==true and .route=="ai-proxy" and .target=="claude.ai"'
+printf '%s' '{"scope":"selected","presets":["telegram"],"proxy_domains":[],"direct_domains":[],"discord_mode":"off"}' | $H set >/dev/null
+r="$($H test-route '149.154.167.51')"
+t "test-route: IP из CIDR Telegram (149.154.160.0/20) -> proxy" "$r" '.ok==true and .route=="proxy"'
+echo zapret > "$VLESS_RUN/discord.active"
+r="$($H test-route 'discord.com')"
+t "test-route: при discord_mode=off устаревший discord.active=zapret не даёт route=zapret" "$r" '.ok==true and .route!="zapret"'
+rm -f "$VLESS_RUN/discord.active"
 
 rm -rf "$W"
 [ $fail -eq 0 ] && echo "ТЕСТЫ БЭКЕНДА ПРОЙДЕНЫ" || echo "ЕСТЬ ОШИБКИ В БЭКЕНДЕ"

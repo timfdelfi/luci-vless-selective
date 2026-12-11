@@ -17,7 +17,7 @@ ip_lookup() { # через локальный proxy sing-box
 		r="$(curl -s -m 7 -x "socks5h://127.0.0.1:$MIXED_PORT" "$u" 2>/dev/null)" || { why="$why ${u#https://}:недоступен"; continue; }
 		printf '%s\n' "$r" | jq -e '.ip' >/dev/null 2>&1 || { why="$why ${u#https://}:нет поля ip"; continue; }
 		[ -n "$why" ] && logger -t vless "ip: ответил ${u#https://} ($why)" 2>/dev/null
-		printf '%s\n' "$r" | jq -c '{ip:.ip, country:(.country // ""), code:((.country_code // .cc // "")|ascii_uppercase)}'
+		printf '%s\n' "$r" | jq -c '{ip:.ip, country:(.country // ""), code:((.country_code // .cc // "")|ascii_upcase)}'
 		return 0
 	done
 	logger -t vless "ip: не удалось определить адрес ($why)" 2>/dev/null
@@ -109,7 +109,10 @@ ping_one_direct() { # ping_one_direct HOST PORT [PROTO] [SEC] -> мс (врем�
 	# Для UDP-протоколов (Hysteria2, WireGuard) прямой пинг замеряется через ICMP к хосту
 	if [ "$proto" = "hysteria2" ] || [ "$proto" = "hy2" ] || [ "$proto" = "wireguard" ]; then
 		local p_out
-		p_out="$(ping -c 1 -W 2 "$host" 2>/dev/null || ping -c 1 -w 2 "$host" 2>/dev/null)"
+		case "$host" in
+			*:*) p_out="$(ping6 -c 1 -W 2 "$host" 2>/dev/null || ping -6 -c 1 -W 2 "$host" 2>/dev/null || ping -6 -c 1 -w 2 "$host" 2>/dev/null)" ;;
+			*)   p_out="$(ping -c 1 -W 2 "$host" 2>/dev/null || ping -c 1 -w 2 "$host" 2>/dev/null)" ;;
+		esac
 		echo "$p_out" | awk -F'/' '/rtt|round-trip/{printf "%d", $5; exit}' | grep -E '^[0-9]+$' && return 0
 		echo "$p_out" | sed -n 's/.*time=\([0-9.]*\).*/\1/p' | head -n1 | awk '{printf "%d", $1}' | grep -E '^[0-9]+$' && return 0
 		return 0
@@ -202,13 +205,131 @@ cmd_ping_direct() { # ping_direct [ID] — прямой пинг без VPN
 		  else {ok:true,delays:$d[0],count:$n} end) + {direct:true}'
 }
 
+# probe_deep_check TARGET OUTBOUND IS_AI -> JSON object
+# Реальная глубокая проверка: отправляет фактический HTTP-запрос через туннель,
+# проверяет доступность сервиса (Gemini, Antigravity) и подтверждает гео-локацию не из РФ.
+probe_deep_check() {
+	local target="$1" ob="$2" is_ai="$3"
+	local proxy_arg="" curl_m=6
+	if is_ready && [ "$ob" != "direct" ]; then
+		proxy_arg="-x socks5h://127.0.0.1:$MIXED_PORT"
+	fi
+
+	local t_code=0 t_time="0" t_status="error" t_ms=0 t_url="$target"
+	case "$target" in *:*) t_url="[$target]" ;; esac
+	local t_probe
+	t_probe="$(curl -sI -m "$curl_m" $proxy_arg -w '%{http_code} %{time_total}' -o /dev/null "https://$t_url" 2>/dev/null || true)"
+	if [ -n "$t_probe" ]; then
+		t_code="$(printf '%s' "$t_probe" | awk '{print $1}' | tr -cd '0-9')"
+		t_time="$(printf '%s' "$t_probe" | awk '{print $2}')"
+		t_ms="$(awk -v t="${t_time:-0}" 'BEGIN { printf "%d", (t * 1000) }' 2>/dev/null | tr -cd '0-9')"
+		[ "${t_code:-0}" -gt 0 ] 2>/dev/null && t_status="ok"
+	fi
+	t_code="${t_code:-0}"
+	t_ms="${t_ms:-0}"
+
+	local gemini_ok=false gemini_loc="" gemini_code=0
+	local ag_ok=false ag_code=0
+	local exit_ip="" exit_country="" exit_code="" is_not_ru=null
+
+	if [ "$is_ai" = "true" ] || [ "$target" = "gemini.google.com" ] || [ "$target" = "daily-cloudcode-pa.googleapis.com" ] || [ "$target" = "aicode.googleapis.com" ] || [ "$target" = "antigravity.google" ] || [ "$target" = "antigravity-pa.googleapis.com" ]; then
+		# 1. Проверка Gemini Web: Google возвращает код региона (co.uk, de, us vs ru)
+		local g_html
+		g_html="$(curl -s -m 5 $proxy_arg "https://gemini.google.com" 2>/dev/null || true)"
+		if [ -n "$g_html" ]; then
+			gemini_code=200
+			gemini_loc="$(printf '%s' "$g_html" | sed -n 's/.*this\.gbar_={CONFIG:\[\[\[[0-9]*,"[^"]*","[^"]*","\([^"]*\)".*/\1/p' | head -n 1)"
+			if [ -n "$gemini_loc" ] && [ "$gemini_loc" != "ru" ]; then
+				gemini_ok=true
+			elif [ "$gemini_loc" = "ru" ]; then
+				is_not_ru=false
+			fi
+		fi
+
+		# 2. Проверка Antigravity / Cloud Code API
+		local ag_out
+		ag_out="$(curl -sI -m 5 $proxy_arg "https://daily-cloudcode-pa.googleapis.com" 2>/dev/null || true)"
+		if [ -n "$ag_out" ]; then
+			ag_code="$(printf '%s' "$ag_out" | awk '/HTTP\// {print $2}' | head -n 1 | tr -cd '0-9')"
+			ag_code="${ag_code:-0}"
+			if [ "$ag_code" = "404" ] || [ "$ag_code" = "200" ] || [ "$ag_code" = "401" ]; then
+				ag_ok=true
+			fi
+		fi
+
+		# 3. Выходной IP адрес через туннель
+		exit_ip="$(curl -s -m 4 $proxy_arg "https://api.ipify.org" 2>/dev/null | grep -E '^[0-9.]+$' || true)"
+		if [ -n "$exit_ip" ]; then
+			local geo_res
+			geo_res="$(curl -s -m 3 "https://ipwho.is/$exit_ip" 2>/dev/null || true)"
+			if [ -z "$geo_res" ] || ! printf '%s' "$geo_res" | jq -e '.country_code // .countryCode' >/dev/null 2>&1; then
+				geo_res="$(curl -s -m 3 "http://ip-api.com/json/$exit_ip" 2>/dev/null || true)"
+			fi
+			if [ -n "$geo_res" ]; then
+				exit_country="$(printf '%s' "$geo_res" | jq -r '.country // empty' 2>/dev/null)"
+				exit_code="$(printf '%s' "$geo_res" | jq -r '.country_code // .countryCode // empty' 2>/dev/null | tr 'a-z' 'A-Z')"
+				if [ "$exit_code" = "RU" ]; then
+					is_not_ru=false
+				elif [ -n "$exit_code" ] && [ "$is_not_ru" != "false" ]; then
+					is_not_ru=true
+				fi
+			fi
+		fi
+		if [ "$gemini_ok" = "true" ] && [ "$is_not_ru" = "null" ]; then
+			is_not_ru=true
+		fi
+	fi
+
+	jq -n -c \
+		--arg status "$t_status" \
+		--argjson http_code "${t_code:-0}" \
+		--argjson latency_ms "${t_ms:-0}" \
+		--arg is_ai "$is_ai" \
+		--argjson gemini_ok "$gemini_ok" \
+		--arg gemini_loc "$gemini_loc" \
+		--argjson gemini_code "$gemini_code" \
+		--argjson ag_ok "$ag_ok" \
+		--argjson ag_code "$ag_code" \
+		--arg exit_ip "$exit_ip" \
+		--arg exit_country "$exit_country" \
+		--arg exit_code "$exit_code" \
+		--argjson is_not_ru "$is_not_ru" \
+		'{
+			status: $status,
+			http_code: $http_code,
+			latency_ms: $latency_ms,
+			is_ai: ($is_ai == "true"),
+			gemini_ok: $gemini_ok,
+			gemini_loc: $gemini_loc,
+			gemini_code: $gemini_code,
+			antigravity_ok: $ag_ok,
+			antigravity_code: $ag_code,
+			exit_ip: (if $exit_ip != "" then $exit_ip else null end),
+			exit_country: (if $exit_country != "" then $exit_country else null end),
+			exit_code: (if $exit_code != "" then $exit_code else null end),
+			is_not_ru: $is_not_ru
+		}'
+}
+
 cmd_test_route() { # test-route TARGET
 	local raw="$1" target
 	raw="$(printf '%s' "$raw" | tr -d '\r\n')"
 	[ -n "$raw" ] || { json_err "Укажите домен или адрес для проверки"; return 0; }
-	# Убираем схему, путь, порт, пробелы
-	target="$(printf '%s' "$raw" | sed -E 's#^[a-zA-Z0-9+.-]+://##; s#/.*##; s#:.*##' | tr -d ' ' | tr 'A-Z' 'a-z')"
+	# Убираем схему, путь, порт (сохраняя IPv6), пробелы
+	target="$(printf '%s' "$raw" | sed -E 's#^[a-zA-Z0-9+.-]+://##; s#/.*##; s#^\[([^]]+)\](:[0-9]+)?$#\1#; s#^([^:]+):[0-9]+$#\1#' | tr -d ' \t' | tr 'A-Z' 'a-z')"
 	[ -n "$target" ] || { json_err "Некорректный адрес для проверки"; return 0; }
+
+	# Алиасы популярных сервисов для быстрого ввода
+	case "$target" in
+		gemini) target="gemini.google.com" ;;
+		antigravity|agy) target="daily-cloudcode-pa.googleapis.com" ;;
+		chatgpt|openai) target="api.openai.com" ;;
+		claude|anthropic) target="claude.ai" ;;
+		discord) target="discord.com" ;;
+		youtube) target="googlevideo.com" ;;
+		tiktok) target="tiktok.com" ;;
+	esac
+	valid_route_target "$target" || { json_err "Некорректный домен или IP-адрес"; return 0; }
 
 	local s servers delays act="off"
 	s="$(effective_settings 2>/dev/null)" || s="{}"
@@ -225,26 +346,39 @@ cmd_test_route() { # test-route TARGET
 		--arg act "$act" '
 		include "presets";
 
-		def ru_suffixes: [
-			".ru", ".su", ".xn--p1ai", ".xn--80asehdb", ".xn--80aswg",
-			"yandex.net", "yandex.com", "yastatic.net", "ya.cc",
-			"vk.com", "vk.me", "vkuser.net", "userapi.com", "vk-cdn.net", "vkontakte.ru",
-			"sberbank.com", "mail.ru", "ok.ru", "mycdn.me", "tinkoff.ru", "kinopoisk.ru",
-			"avito.st", "ozon.ru", "wb.ru", "wildberries.ru", "gosuslugi.ru", "mos.ru"
-		];
+		def isdigits: length > 0 and (explode | all(. >= 48 and . <= 57));
+		def ipv4_num:
+			(split(".")) as $p
+			| if ($p | length) == 4 and ($p | all(isdigits)) then
+				(($p[0] | tonumber) * 16777216) + (($p[1] | tonumber) * 65536) + (($p[2] | tonumber) * 256) + ($p[3] | tonumber)
+			  else null end;
+		def match_cidr($t_num; $item):
+			($item | split("/")) as $parts
+			| ($parts[0] | ipv4_num) as $net_num
+			| (if ($parts | length) > 1 and ($parts[1] | isdigits) then ($parts[1] | tonumber) else 32 end) as $pref
+			| if $net_num == null then false
+			  elif $pref <= 0 then true
+			  elif $pref >= 32 then $t_num == $net_num
+			  else
+				(reduce range(0; 32 - $pref) as $_ (1; . * 2)) as $step
+				| (($t_num / $step) | floor) == (($net_num / $step) | floor)
+			  end;
 
 		def match_domain($t; $list):
 			($list // []) | any(
 				. as $item
-				| ($item | ltrimstr("*.")) as $c
-				| ($t == $c or ($t | endswith("." + $c)))
+				| ($item | tostring | ascii_downcase | ltrimstr("*.") | ltrimstr(".")) as $c
+				| ($c != "" and ($t == $c or ($t | endswith("." + $c))))
 			);
 
 		def match_ip($t; $list):
-			($list // []) | any(
+			($t | split("/")[0]) as $t_base
+			| ($t_base | ipv4_num) as $t_num
+			| ($list // []) | any(
 				. as $item
 				| ($item | split("/")[0]) as $base
-				| ($t == $item or $t == $base)
+				| if $t_num != null then ($t == $item or match_cidr($t_num; $item))
+				  else ($t == $item or $t_base == $base) end
 			);
 
 		def is_priv_ip($t):
@@ -269,26 +403,35 @@ cmd_test_route() { # test-route TARGET
 		| ($s.scope // "all") as $scope
 		| ($s.ai_selected // "same") as $ai_sel
 		| ($s.selected // "auto") as $main_sel
+		| (($s.discord_mode // "off") != "off") as $dc_on
 
 		| if is_priv_ip($target) then
 			{ route: "direct", label: "Напрямую (LAN)", rule: "Локальная сеть (частный IP-адрес)", outbound: "direct", server: null }
 		  elif match_domain($target; $dd) or match_ip($target; $dd) then
 			{ route: "direct", label: "Напрямую", rule: "Свои исключения (всегда напрямую)", outbound: "direct", server: null }
 		  elif match_domain($target; $dc_doms) or match_ip($target; $dc_cidrs) then
-			if $act == "zapret" then
+			if $dc_on and $act == "zapret" then
 				{ route: "zapret", label: "Zapret (nfqws)", rule: "Discord через zapret (прямой обход DPI без VPN)", outbound: "direct", server: null }
-			elif $act == "vpn" or ($s.discord_mode // "off") == "vpn" then
+			elif $dc_on and ($act == "vpn" or ($s.discord_mode // "off") == "vpn") then
 				{ route: "proxy", label: "Основной VPN", rule: "Discord через VPN (запасной путь)", outbound: "proxy" }
-			elif $scope == "selected" and ($user_presets | index("discord")) == null then
+			elif $scope == "selected" and ($user_presets | index("discord")) == null and (match_domain($target; $pd) | not) and (match_ip($target; $pd) | not) then
 				{ route: "direct", label: "Напрямую", rule: "Режим «Только выбранные»: Discord не отмечен", outbound: "direct", server: null }
-			else
+			elif $scope == "selected" and ($user_presets | index("discord")) == null then
+				{ route: "proxy", label: "Основной VPN", rule: "Свои сайты через VPN", outbound: "proxy" }
+			elif $scope == "selected" then
 				{ route: "proxy", label: "Основной VPN", rule: "Discord через VPN (пресет)", outbound: "proxy" }
+			elif $s.bypass_ru == true and (match_domain($target; ru_suffixes) or ($target | endswith(".ru")) or ($target | endswith(".su")) or ($target | endswith(".xn--p1ai"))) then
+				{ route: "direct", label: "Напрямую", rule: "Российский сервис (.ru / РФ) мимо VPN", outbound: "direct", server: null }
+			else
+				{ route: "proxy", label: "Основной VPN", rule: "Основной маршрут VPN (весь трафик)", outbound: "proxy" }
 			end
 		  elif match_domain($target; $ai_doms) then
 			if $ai_sel != "same" then
 				{ route: "ai-proxy", label: "Выделенный сервер для ИИ", rule: "Пресет: ИИ и нейросети (отдельный сервер)", outbound: "ai-proxy", is_ai: true }
 			elif $scope == "selected" and ($user_presets | index("ai")) == null and (match_domain($target; $pd) | not) then
 				{ route: "direct", label: "Напрямую", rule: "Режим «Только выбранные»: сервис ИИ не отмечен", outbound: "direct", server: null, is_ai: true }
+			elif $scope == "selected" and ($user_presets | index("ai")) == null then
+				{ route: "proxy", label: "Основной VPN", rule: "Свои сайты через VPN", outbound: "proxy", is_ai: true }
 			else
 				{ route: "proxy", label: "Основной VPN", rule: "Пресет: ИИ и нейросети (через основной VPN)", outbound: "proxy", is_ai: true }
 			end
@@ -344,17 +487,35 @@ cmd_test_route() { # test-route TARGET
 			delay_val="$(printf '%s' "$r" | jq -r '.delay // empty' 2>/dev/null)"
 			[ -n "$delay_val" ] && ms="$delay_val"
 		fi
-		[ -n "$ms" ] || ms="$(ping_one_direct "$srv_host" "$srv_port" "$srv_proto" "$srv_sec" 2>/dev/null)"
+		[ -n "$ms" ] || [ -z "$srv_host" ] || ms="$(ping_one_direct "$srv_host" "$srv_port" "$srv_proto" "$srv_sec" 2>/dev/null)"
 	else
-		ms="$(ping_one_direct "$target" 443 tcp tls 2>/dev/null)"
-		[ -n "$ms" ] || ms="$(ping_one_direct "$target" 80 tcp none 2>/dev/null)"
+		case "$target" in
+			*/*) ;;
+			*)
+				ms="$(ping_one_direct "$target" 443 tcp tls 2>/dev/null)"
+				[ -n "$ms" ] || ms="$(ping_one_direct "$target" 80 tcp none 2>/dev/null)"
+				;;
+		esac
 	fi
 
 	local vpn_on=false
 	is_running && vpn_on=true
 
+	local deep_info="null"
+	if [ "$vpn_on" = "true" ] && is_ready; then
+		case "$target" in
+			*/*) ;;
+			*)
+				local is_ai_val
+				is_ai_val="$([ "$ob" = "ai-proxy" ] || [ "$(printf '%s' "$route_info" | jq -r '.is_ai // false')" = "true" ] && echo true || echo false)"
+				deep_info="$(probe_deep_check "$target" "$ob" "$is_ai_val")"
+				;;
+		esac
+	fi
+
 	printf '%s' "$route_info" | jq -c \
 		--argjson ping "${ms:-null}" \
 		--argjson vpn_running "$vpn_on" \
-		'. + { ok: true, ping: $ping, vpn_running: $vpn_running }'
+		--argjson deep "$deep_info" \
+		'. + { ok: true, ping: $ping, vpn_running: $vpn_running, deep: $deep }'
 }

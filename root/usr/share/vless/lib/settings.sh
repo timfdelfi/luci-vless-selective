@@ -50,8 +50,9 @@ settings_json() {
 
 cmd_set() {
 	# stdin: JSON с настройками (только известные ключи)
-	local data k v t line bad rej="$RUN/set.rejected" prev_dm
+	local data k v t line bad rej="$RUN/set.rejected" prev_dm prev_do cur_dm
 	prev_dm="$(cfg discord_mode off)"
+	prev_do="$(cfg discord_offload 1)"
 	data="$(cat)"
 	: > "$rej"
 	printf '%s\n' "$data" | jq -e 'type=="object"' >/dev/null 2>&1 || { json_err "Некорректные настройки"; return 1; }
@@ -63,7 +64,10 @@ cmd_set() {
 		[ "scope","mode","dns_mode","remote_dns","direct_dns","bootstrap_dns","kill_switch","block_quic","block_ipv6","bypass_ru","bypass_vpn",
 		  "tun_stack","mtu","log_level","user_agent","update_interval","selected","ai_selected",
 		  "auto_interval","auto_tolerance","auto_test_url","discord_mode","discord_offload" ] as $keys
-		| $keys[] as $k | select(has($k)) | "\($k)\t\(.[$k] | b | tostring)"' | tr -d '\r' |
+		| $keys[] as $k | select(has($k))
+		| (.[$k] | b | tostring) as $val
+		| select(($val | contains("\n") or contains("\r")) | not)
+		| "\($k)\t\($val)"' | tr -d '\r' |
 	while IFS="$TAB" read -r k v; do
 		bad=0
 		case "$k" in
@@ -82,8 +86,8 @@ cmd_set() {
 			ai_selected)    echo "$v" | grep -qE '^(same|auto|[0-9a-f]{8})$' || bad=1 ;;
 			auto_interval)  echo "$v" | grep -qE '^[0-9]+(s|m|h)$' || bad=1 ;;
 			auto_tolerance) { echo "$v" | grep -qE '^[0-9]{1,4}$' && [ "$v" -le 1000 ]; } || bad=1 ;;
-			auto_test_url)  case "$v" in http://*|https://*) ;; *) bad=1 ;; esac ;;
-			user_agent)     { [ ${#v} -le 80 ] && [ -n "$v" ]; } || bad=1 ;;
+			auto_test_url)  echo "$v" | grep -qE '^https?://[^[:space:]]+$' || bad=1 ;;
+			user_agent)     { [ ${#v} -le 80 ] && [ -n "$v" ] && ! printf '%s' "$v" | grep -q '[[:cntrl:]]'; } || bad=1 ;;
 			# Значение с переводом строки разбивается на несколько строк при чтении,
 			# и вторая строка стала бы произвольным ключом UCI. Неизвестный ключ — отказ.
 			*)              bad=1 ;;
@@ -136,8 +140,9 @@ cmd_set() {
 		fi
 	fi
 	sync_cron
-	# Режим Discord сменился — подключаем или отключаем zapret (в фоне: может скачивать файлы)
-	if [ "$(cfg discord_mode off)" != "$prev_dm" ] && [ -x "$DISCORD_BIN" ] && [ -z "$DISCORD_NO_SERVICE" ]; then
+	# Режим Discord или flow offloading сменился — применяем настройки zapret (в фоне: может скачивать файлы)
+	cur_dm="$(cfg discord_mode off)"
+	if { [ "$cur_dm" != "$prev_dm" ] || { [ "$(cfg discord_offload 1)" != "$prev_do" ] && { [ "$cur_dm" = auto ] || [ "$cur_dm" = zapret ]; }; }; } && [ -x "$DISCORD_BIN" ] && [ -z "$DISCORD_NO_SERVICE" ]; then
 		( "$DISCORD_BIN" apply >/dev/null 2>&1 & )
 	fi
 	jq -n -c --rawfile r "$rej" '{ok:true, ignored:($r | split("\n") | map(select(length > 0)))}'
@@ -177,16 +182,34 @@ cmd_import() {
 	}
 
 	if printf '%s' "$data" | jq -e '.servers | type=="array"' >/dev/null 2>&1; then
+		printf '%s' "$data" | jq -e '
+			def ishex8: type=="string" and length==8 and (explode | all((. >= 48 and . <= 57) or (. >= 97 and . <= 102)));
+			def safe_host: type=="string" and length>0 and length<=253 and (explode | all(. > 32 and . != 127));
+			all(.servers[]; type=="object" and (.id | ishex8) and (.server | safe_host) and (.supported | type=="boolean")
+				and ((.outbound == null) or (.outbound | type=="object")))' >/dev/null 2>&1 || {
+			json_err "Некорректный список серверов в резервной копии"; return 1
+		}
 		srv="$(printf '%s' "$data" | jq -c '.servers')"
 		atomic_text "$SERVERS" "$srv" || { json_err "Не удалось восстановить серверы"; return 1; }
 	fi
 
 	if printf '%s' "$data" | jq -e '.sources | type=="array"' >/dev/null 2>&1; then
+		printf '%s' "$data" | jq -e '
+			def ishex8: type=="string" and length==8 and (explode | all((. >= 48 and . <= 57) or (. >= 97 and . <= 102)));
+			all(.sources[]; type=="object" and (.id == "manual" or (.id | ishex8))
+				and (if has("url") and .url != null then (.url | type=="string" and (startswith("http://") or startswith("https://"))) else true end))' >/dev/null 2>&1 || {
+			json_err "Некорректный список подписок в резервной копии"; return 1
+		}
 		src="$(printf '%s' "$data" | jq -c '.sources')"
 		atomic_text "$SOURCES" "$src" || { json_err "Не удалось восстановить подписки"; return 1; }
 	fi
 
 	if printf '%s' "$data" | jq -e '.hidden | type=="array"' >/dev/null 2>&1; then
+		printf '%s' "$data" | jq -e '
+			def ishex8: type=="string" and length==8 and (explode | all((. >= 48 and . <= 57) or (. >= 97 and . <= 102)));
+			all(.hidden[]; type=="object" and (.id | ishex8))' >/dev/null 2>&1 || {
+			json_err "Некорректный список скрытых серверов в резервной копии"; return 1
+		}
 		hid="$(printf '%s' "$data" | jq -c '.hidden')"
 		atomic_text "$HIDDEN" "$hid" || true
 	fi

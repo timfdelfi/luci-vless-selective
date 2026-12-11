@@ -10,7 +10,7 @@ module.exports = function (scenario) {
   var delays = {}; servers.forEach(function (s, i) { if (s.supported) delays[s.id] = [62, 48, 71, 96, 41, 88, 57, 310, 0][i]; });
   var on = sc === 'connected' || sc === 'sub';
   var st = { running: on, connected: on, active: 'a0000004', up: 184e5, down: 2.4e9, uptime: 754, error: sc === 'error' ? 'Интерфейс vless0 не появился: FATAL start service: start inbound/tun[tun-in]: configure tun interface: operation not permitted' : '', other_singbox: false, ip: { ip: '203.0.113.42', country: 'Finland', code: 'FI' }, phase: on ? 'on' : (sc === 'error' ? 'error' : 'off') };
-  var settings = { scope: 'all', presets: ['telegram', 'youtube'], proxy_domains: [], mode: 'all', dns_mode: 'vpn', remote_dns: '1.1.1.1', bootstrap_dns: '77.88.8.8', kill_switch: false, block_quic: true, block_ipv6: true, bypass_vpn: true, bypass_ru: false, tun_stack: 'system', mtu: 1400, log_level: 'warn', user_agent: 'Happ/3.13.0', hwid: '9f3a1c7be2d84a05', update_interval: 24, selected: 'auto', auto_interval: '3m', auto_tolerance: 80, auto_test_url: 'https://www.gstatic.com/generate_204', direct_domains: ['bank.ru'], devices: [], ifaces: ['lan'], autostart: true };
+  var settings = { scope: 'all', presets: ['telegram', 'youtube'], proxy_domains: [], mode: 'all', dns_mode: 'vpn', remote_dns: '1.1.1.1', direct_dns: 'tls://77.88.8.8', bootstrap_dns: '77.88.8.8', kill_switch: false, block_quic: true, block_ipv6: true, bypass_vpn: true, bypass_ru: false, tun_stack: 'system', mtu: 1400, log_level: 'warn', user_agent: 'Happ/3.13.0', hwid: '9f3a1c7be2d84a05', update_interval: 24, selected: 'auto', ai_selected: 'same', discord_mode: 'off', discord_offload: true, auto_interval: '3m', auto_tolerance: 80, auto_test_url: 'https://www.gstatic.com/generate_204', direct_domains: ['bank.ru'], devices: [], ifaces: ['lan'], autostart: true };
   function state() { return { servers: servers, sources: sources, settings: settings, status: st, delays: delays, singbox: '1.12.25', tun: true }; }
   window.MOCK = {
     state: function () { return JSON.parse(JSON.stringify(state())); },
@@ -27,6 +27,7 @@ module.exports = function (scenario) {
     add: function (t) { return t.indexOf('bad') >= 0 ? { ok: false, error: 'Не удалось распознать ссылку.' } : { ok: true, kind: 'sub', name: 'Тест', added: 5 }; },
     remove: function () { return { ok: true }; }, refresh: function () { return { ok: true, updated: 1, failed: 0 }; },
     select: function (id) { settings.selected = id; return { ok: true }; },
+    'select-ai': function (id) { settings.ai_selected = id; return { ok: true }; },
     set: function (s) { Object.assign(settings, s); return { ok: true, ignored: s.mtu === 1234 ? ['mtu'] : [] }; },
     check: function () { return { ok: true, delay: 41, ip: st.ip }; },
     ping: function (id) { return id ? { ok: true, ms: 55, delays: delays } : { ok: true, delays: delays }; },

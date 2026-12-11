@@ -87,6 +87,10 @@ t "режим «off»: настройки как есть, активное со
 setu discord_mode auto; echo vpn > "$W/run/discord.active"; : > "$W/run/discord.vpn_only"
 r="$($H effective)"
 t "VPN только ради Discord: «выбранное», один пресет, все устройства" "$r" '.scope=="selected" and .presets==["discord"] and .mode=="all" and (.proxy_domains|length)==0'
+setu ai_selected aaaaaaaa
+r="$($H effective)"
+t "VPN только ради Discord: ai_selected не добавляет пресет ai" "$r" '(.presets | index("ai")) == null'
+setu ai_selected same
 rm -f "$W/run/discord.vpn_only"
 
 echo "== сборка конфига sing-box"
@@ -95,6 +99,7 @@ printf '%s\n' '[{"id":"aaaaaaaa","supported":true,"server":"example.com","outbou
 echo zapret > "$W/run/discord.active"; S="$($H effective)"
 cfg="$(jq -n -L "$VLESS_LIB" -f "$VLESS_LIB/build.jq" --slurpfile servers "$W/servers.json" --argjson s "$S" --arg secret x --arg selected auto --arg logfile /tmp/v.log)"
 t "UDP голоса Discord: правило по портам → direct" "$cfg" '.route.rules | any(.network=="udp" and (.port_range|index("50000:50100")) and .outbound=="direct")'
+t "UDP голоса Discord: не утекают лишние порты 50101:65535" "$cfg" '([.route.rules[] | (.port_range // [])[]] | index("50101:65535") | not)'
 t "домены Discord → direct" "$cfg" '.route.rules | any(.outbound=="direct" and (.domain_suffix // [] | index("discord.com")))'
 cfg="$(jq -n -L "$VLESS_LIB" -f "$VLESS_LIB/build.jq" --slurpfile servers "$W/servers.json" --argjson s '{}' --arg secret x --arg selected auto --arg logfile /tmp/v.log)"
 t "без zapret правила по портам нет" "$cfg" '[.route.rules[] | select(has("port_range"))] | length == 0'

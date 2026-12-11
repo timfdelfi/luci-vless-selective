@@ -44,7 +44,7 @@ now() { date +%s; }
 # Состояние (json в $RUN) обновляем атомарно.
 state_get() { jq -r --arg k "$1" '.[$k] // empty' "$STATE" 2>/dev/null; }
 state_set() { # state_set ключ JSON-значение [ключ значение …]
-	local tmp="$STATE.tmp" cur args="" k v
+	local tmp="$STATE.tmp.$$" cur args="" k v
 	[ -s "$STATE" ] && cur="$(cat "$STATE")" || cur='{}'
 	printf '%s' "$cur" | jq -e 'type=="object"' >/dev/null 2>&1 || cur='{}'
 	while [ $# -ge 2 ]; do
@@ -63,6 +63,7 @@ dlock() {
 	while ! mkdir "$LOCKDIR" 2>/dev/null; do
 		p="$(cat "$LOCKDIR/pid" 2>/dev/null)"
 		if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then rm -rf "$LOCKDIR"; continue; fi
+		if [ -z "$p" ] && [ $i -ge 2 ]; then rm -rf "$LOCKDIR"; continue; fi
 		i=$((i + 1)); [ $i -gt 3 ] && return 1
 		sleep 1
 	done
@@ -439,7 +440,7 @@ update_assets() { # update_assets [force]
 	gh_get "$GH_FLOWSEAL" "$w/rel.json" || { echo "GitHub недоступен (api.github.com)"; return 1; }
 	tag="$(jq -r '.tag_name // empty' "$w/rel.json")"
 	cur="$(cat "$DD/flowseal.version" 2>/dev/null)"
-	if [ "$1" != force ] && [ -n "$tag" ] && [ "$tag" = "$cur" ] && [ -s "$FAKE/tls_clienthello_www_google_com.bin" ] && [ -s "$LIST" ] && [ -s "$STRATS_GEN" ]; then
+	if [ "$1" != force ] && [ -n "$tag" ] && [ "$tag" = "$cur" ] && [ -s "$FAKE/tls_clienthello_www_google_com.bin" ] && [ -s "$LIST" ] && [ -f "$DD/flowseal.strategies" ]; then
 		rm -rf "$w"; return 0
 	fi
 	rel="$(jq -c '[.assets[]? | select(.name | endswith(".tar.gz"))] | .[0] // empty' "$w/rel.json")"
@@ -460,8 +461,16 @@ update_assets() { # update_assets [force]
 		esac
 	done < "$w/members"
 	[ "$n" -gt 0 ] || { echo "в архиве Flowseal не нашлось ни одного .bin"; return 1; }
-	# Если .bat разобрать не удалось (формат поменялся), остаются прежние и встроенные стратегии.
-	count="$(build_strategies "$w")" || log "из релиза Flowseal не удалось разобрать general*.bat — работают встроенные стратегии"
+	# Если .bat разобрать не удалось (формат поменялся или Flowseal 2.0 перешёл на winws2), работают встроенные стратегии.
+	if ! count="$(build_strategies "$w")"; then
+		rm -f "$STRATS_GEN"
+		if find "$w" -name 'general*.bat' -exec grep -q 'winws2\.exe' {} + 2>/dev/null; then
+			log "релиз Flowseal $tag использует winws2 — работают встроенные стратегии nfqws"
+		else
+			log "из релиза Flowseal не удалось разобрать general*.bat — работают встроенные стратегии"
+		fi
+		count=0
+	fi
 	printf '%s\n' "$tag" > "$DD/flowseal.version"
 	printf '%s\n' "${count:-0}" > "$DD/flowseal.strategies"
 	build_list
@@ -648,7 +657,7 @@ cmd_auto() {
 	case "$mode" in
 		off) cmd_off; return ;;
 		vpn)
-			svc_stop
+			svc_stop; nft_down; offload_restore
 			set_active vpn "режим «Discord через VPN»"
 			cmd_status; return ;;
 	esac
@@ -776,7 +785,7 @@ cmd_install() {
 	state_set busy '""'
 	case "$(cfg discord_mode off)" in
 		auto|zapret)
-			( "$0" auto force >/dev/null 2>&1 & ) ;;
+			( sleep 1; "$0" auto force >/dev/null 2>&1 ) & ;;
 	esac
 	jq -n -c '{ok:true}'
 }

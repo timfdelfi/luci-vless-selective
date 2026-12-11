@@ -96,10 +96,14 @@ def urlparse:
       query: ($q[1] | qparse),
       frag: (($f[1] // "") | pct) };
 
-def islink: startswith("vless://") or startswith("vmess://") or startswith("trojan://") or startswith("ss://") or startswith("hysteria2://") or startswith("hy2://") or startswith("hysteria://");
-
 def truthy: . == "1" or . == "true" or . == true;
 def nonempty: if . == null or . == "" then null else . end;
+def parse_port:
+  if . == null then null
+  elif type == "number" then .
+  elif (type == "string" and isdigits) then tonumber
+  else null end;
+def valid_hp($host; $port): ($host | nonempty) != null and $port != null and $port >= 1 and $port <= 65535;
 
 # ---- транспорт ----
 def transport($net; $host; $path; $svc; $htype):
@@ -140,10 +144,12 @@ def mk($proto; $name; $host; $port; $net; $sec; $ob):
 def vless($u):
   $u.query as $q
   | ($u.port // 443) as $port
-  | ($q.type // "tcp") as $net
-  | ($q.security // "none") as $sec
+  | (($q.type | nonempty) // "tcp") as $net
+  | (($q.security | nonempty) // "none") as $sec
   | transport($net; ($q.host | nonempty); ($q.path | nonempty); (($q.serviceName // $q.service_name) | nonempty); ($q.headerType | nonempty)) as $tr
-  | if ($q.encryption // "none") != "none" then
+  | if (valid_hp($u.host; $port) | not) or (($u.user | nonempty) == null) then
+      mk("vless"; $u.frag; ($u.host // ""); ($port // 0); $net; $sec; { unsupported: "некорректная ссылка VLESS" })
+    elif (($q.encryption | nonempty) // "none") != "none" then
       mk("vless"; $u.frag; $u.host; $port; $net; $sec; { unsupported: "VLESS encryption не поддерживается" })
     else
       mk("vless"; $u.frag; $u.host; $port; $net; $sec; {
@@ -156,24 +162,33 @@ def vless($u):
 def trojan($u):
   $u.query as $q
   | ($u.port // 443) as $port
-  | ($q.type // "tcp") as $net
-  | ($q.security // "tls") as $sec
+  | (($q.type | nonempty) // "tcp") as $net
+  | (($q.security | nonempty) // "tls") as $sec
   | transport($net; ($q.host | nonempty); ($q.path | nonempty); (($q.serviceName // $q.service_name) | nonempty); ($q.headerType | nonempty)) as $tr
-  | mk("trojan"; $u.frag; $u.host; $port; $net; $sec; {
-      type: "trojan", server: $u.host, server_port: $port, password: $u.user,
-      tls: tlsobj($sec; $q; $net), transport: $tr });
+  | if (valid_hp($u.host; $port) | not) or (($u.user | nonempty) == null) then
+      mk("trojan"; $u.frag; ($u.host // ""); ($port // 0); $net; $sec; { unsupported: "некорректная ссылка Trojan" })
+    else
+      mk("trojan"; $u.frag; $u.host; $port; $net; $sec; {
+        type: "trojan", server: $u.host, server_port: $port, password: $u.user,
+        tls: tlsobj($sec; $q; $net), transport: $tr })
+    end;
 
 # ---- vmess ----
 def vmess($line):
   ($line[8:] | split("#")[0] | b64 | fromjson) as $j
-  | ($j.net // "tcp") as $net
-  | (if ($j.tls // "") == "tls" then "tls" else "none" end) as $sec
+  | (($j.net | nonempty) // "tcp") as $net
+  | ($j.port | parse_port) as $port
+  | (if ($j.tls == "tls" or $j.tls == true) then "tls" else "none" end) as $sec
   | { sni: $j.sni, host: $j.host, alpn: $j.alpn, fp: $j.fp, allowInsecure: (if ($j.allowInsecure | truthy) then "1" else null end) } as $q
   | transport($net; ($j.host | nonempty); ($j.path | nonempty); (($j.serviceName | nonempty) // ($j.path | nonempty)); ($j.type | nonempty)) as $tr
-  | mk("vmess"; ($j.ps // ""); $j.add; ($j.port | tonumber); $net; $sec; {
-      type: "vmess", server: $j.add, server_port: ($j.port | tonumber), uuid: $j.id,
-      security: ($j.scy // "auto"), alter_id: (($j.aid // 0) | tonumber),
-      tls: tlsobj($sec; $q; $net), transport: $tr });
+  | if (valid_hp($j.add; $port) | not) or (($j.id | nonempty) == null) then
+      mk("vmess"; ($j.ps // ""); ($j.add // ""); ($port // 0); $net; $sec; { unsupported: "некорректная ссылка VMess" })
+    else
+      mk("vmess"; ($j.ps // ""); $j.add; $port; $net; $sec; {
+        type: "vmess", server: $j.add, server_port: $port, uuid: $j.id,
+        security: (($j.scy | nonempty) // "auto"), alter_id: (($j.aid | parse_port) // 0),
+        tls: tlsobj($sec; $q; $net), transport: $tr })
+    end;
 
 # ---- shadowsocks ----
 def ss($line):
@@ -188,38 +203,58 @@ def ss($line):
       | ($d | cutlast("@")) as $ua
       | ($ua[1] | cutlast(":")) as $hp
       | ($ua[0] | cut1(":")) as $mp
-      | { m: $mp[0], p: ($mp[1] // ""), h: $hp[0], port: ($hp[1] | tonumber), plugin: null }
+      | { m: $mp[0], p: ($mp[1] // ""),
+          h: ($hp[0] | if . == null then null else (ltrimstr("[") | rtrimstr("]")) end),
+          port: ($hp[1] | parse_port), plugin: $u.query.plugin }
     end) as $s
-  | mk("ss"; $u.frag; $s.h; $s.port; "tcp"; "none";
+  | mk("ss"; $u.frag; ($s.h // ""); ($s.port // 0); "tcp"; "none";
       if ($s.plugin | nonempty) then { unsupported: "плагин Shadowsocks не поддерживается" }
+      elif (valid_hp($s.h; $s.port) | not) or (($s.m | nonempty) == null) then { unsupported: "некорректная ссылка Shadowsocks" }
       else { type: "shadowsocks", server: $s.h, server_port: $s.port, method: $s.m, password: $s.p } end);
 
-# ---- hysteria2 ----
+# ---- hysteria / hysteria2 ----
+def hy1($u):
+  $u.query as $q
+  | ($u.port // 443) as $port
+  | (($u.user | nonempty) // ($q.auth | nonempty) // ($q.password | nonempty)) as $pass
+  | if (valid_hp($u.host; $port) | not) then
+      mk("hysteria"; $u.frag; ($u.host // ""); ($port // 0); "udp"; "tls"; { unsupported: "некорректная ссылка Hysteria" })
+    else
+      mk("hysteria"; $u.frag; $u.host; $port; "udp"; "tls"; {
+        type: "hysteria", server: $u.host, server_port: $port,
+        auth_str: $pass,
+        obfs: (if ($q.obfs | nonempty) and ($q.obfs != "none") then ($q["obfs-password"] | nonempty // $q.obfs) else null end),
+        tls: { enabled: true, server_name: ($q.sni | nonempty), insecure: (if ($q.allowInsecure | truthy) or ($q.insecure | truthy) then true else null end),
+               alpn: (($q.alpn | nonempty) | if . then split(",") else null end) } })
+    end;
+
 def hy2($u):
   $u.query as $q
-  | mk("hysteria2"; $u.frag; $u.host; ($u.port // 443); "udp"; "tls"; {
-      type: "hysteria2", server: $u.host, server_port: ($u.port // 443),
-      password: ($u.user // $q.auth // $q.password),
-      obfs: (if ($q.obfs | nonempty) then { type: $q.obfs, password: ($q["obfs-password"] // "") } else null end),
-      tls: { enabled: true, server_name: ($q.sni | nonempty), insecure: (if ($q.insecure | truthy) then true else null end),
-             alpn: (($q.alpn | nonempty) | if . then split(",") else null end) } });
+  | ($u.port // 443) as $port
+  | (($u.user | nonempty) // ($q.auth | nonempty) // ($q.password | nonempty)) as $pass
+  | if (valid_hp($u.host; $port) | not) then
+      mk("hysteria2"; $u.frag; ($u.host // ""); ($port // 0); "udp"; "tls"; { unsupported: "некорректная ссылка Hysteria2" })
+    else
+      mk("hysteria2"; $u.frag; $u.host; $port; "udp"; "tls"; {
+        type: "hysteria2", server: $u.host, server_port: $port,
+        password: $pass,
+        obfs: (if ($q.obfs | nonempty) and ($q.obfs != "none") then { type: $q.obfs, password: ($q["obfs-password"] // "") } else null end),
+        tls: { enabled: true, server_name: ($q.sni | nonempty), insecure: (if ($q.allowInsecure | truthy) or ($q.insecure | truthy) then true else null end),
+               alpn: (($q.alpn | nonempty) | if . then split(",") else null end) } })
+    end;
 
 def link2server:
   strip as $l
-  | if ($l | startswith("vless://")) then vless($l | urlparse)
-    elif ($l | startswith("trojan://")) then trojan($l | urlparse)
-    elif ($l | startswith("vmess://")) then vmess($l)
-    elif ($l | startswith("ss://")) then ss($l)
-    elif ($l | startswith("hysteria2://") or startswith("hy2://") or startswith("hysteria://")) then hy2($l | urlparse)
+  | (($l | cut1("://")[0] | ascii_downcase)) as $sch
+  | if $sch == "vless" then vless($l | urlparse)
+    elif $sch == "trojan" then trojan($l | urlparse)
+    elif $sch == "vmess" then vmess($l)
+    elif $sch == "ss" then ss($l)
+    elif $sch == "hysteria2" or $sch == "hy2" then hy2($l | urlparse)
+    elif $sch == "hysteria" then hy1($l | urlparse)
     else empty end;
 
 def safe(f): try f catch empty;
-
-def parse_port:
-  if . == null then null
-  elif type == "number" then .
-  elif (type == "string" and isdigits) then tonumber
-  else null end;
 
 # ---- Xray-JSON / sing-box outbound разбор ----
 def outbound2server($remarks):
@@ -252,28 +287,51 @@ def outbound2server($remarks):
      // ($o.tag | nonempty)
      // "") as $name
   | if $proto == "vless" then
-      mk("vless"; $name; $addr; $port; $net; $sec; {
-        type: "vless", server: $addr, server_port: $port, uuid: ($usr.id // $o.uuid),
-        flow: (($usr.flow // $o.flow) | nonempty), packet_encoding: "xudp",
-        tls: (if $o.tls != null then $o.tls else tlsobj($sec; $q; $net) end), transport: $tr })
+      (($usr.id // $o.uuid) | nonempty) as $uid
+      | if (valid_hp($addr; $port) | not) or ($uid == null) then
+          mk("vless"; $name; ($addr // ""); ($port // 0); $net; $sec; { unsupported: "некорректный outbound VLESS" })
+        elif (($usr.encryption // "none") | nonempty // "none") != "none" then
+          mk("vless"; $name; $addr; $port; $net; $sec; { unsupported: "VLESS encryption не поддерживается" })
+        else
+          mk("vless"; $name; $addr; $port; $net; $sec; {
+            type: "vless", server: $addr, server_port: $port, uuid: $uid,
+            flow: (($usr.flow // $o.flow) | nonempty), packet_encoding: "xudp",
+            tls: (if $o.tls != null then $o.tls else tlsobj($sec; $q; $net) end), transport: $tr })
+        end
     elif $proto == "vmess" then
-      mk("vmess"; $name; $addr; $port; $net; $sec; {
-        type: "vmess", server: $addr, server_port: $port, uuid: ($usr.id // $o.uuid),
-        security: ($usr.security // $o.security // "auto"),
-        alter_id: ((($usr.alterId // $o.alter_id // 0) | parse_port) // 0),
-        tls: (if $o.tls != null then $o.tls else tlsobj($sec; $q; $net) end), transport: $tr })
+      (($usr.id // $o.uuid) | nonempty) as $uid
+      | if (valid_hp($addr; $port) | not) or ($uid == null) then
+          mk("vmess"; $name; ($addr // ""); ($port // 0); $net; $sec; { unsupported: "некорректный outbound VMess" })
+        else
+          mk("vmess"; $name; $addr; $port; $net; $sec; {
+            type: "vmess", server: $addr, server_port: $port, uuid: $uid,
+            security: ($usr.security // $o.security // "auto"),
+            alter_id: ((($usr.alterId // $o.alter_id // 0) | parse_port) // 0),
+            tls: (if $o.tls != null then $o.tls else tlsobj($sec; $q; $net) end), transport: $tr })
+        end
     elif $proto == "trojan" then
-      mk("trojan"; $name; $addr; $port; $net; $sec; {
-        type: "trojan", server: $addr, server_port: $port, password: ($usr.password // $o.password),
-        tls: (if $o.tls != null then $o.tls else tlsobj($sec; $q; $net) end), transport: $tr })
+      (($usr.password // $o.password) | nonempty) as $pw
+      | if (valid_hp($addr; $port) | not) or ($pw == null) then
+          mk("trojan"; $name; ($addr // ""); ($port // 0); $net; $sec; { unsupported: "некорректный outbound Trojan" })
+        else
+          mk("trojan"; $name; $addr; $port; $net; $sec; {
+            type: "trojan", server: $addr, server_port: $port, password: $pw,
+            tls: (if $o.tls != null then $o.tls else tlsobj($sec; $q; $net) end), transport: $tr })
+        end
     elif $proto == "shadowsocks" then
-      mk("ss"; $name; $addr; $port; "tcp"; "none"; {
-        type: "shadowsocks", server: $addr, server_port: $port,
-        method: ($usr.method // $o.settings.method // $o.method),
-        password: ($usr.password // $o.settings.password // $o.password) })
+      (($usr.method // $o.settings.method // $o.method) | nonempty) as $meth
+      | if (valid_hp($addr; $port) | not) or ($meth == null) then
+          mk("ss"; $name; ($addr // ""); ($port // 0); "tcp"; "none"; { unsupported: "некорректный outbound Shadowsocks" })
+        else
+          mk("ss"; $name; $addr; $port; "tcp"; "none"; {
+            type: "shadowsocks", server: $addr, server_port: $port,
+            method: $meth,
+            password: ($usr.password // $o.settings.password // $o.password // "") })
+        end
     elif $proto == "hysteria2" or $proto == "hysteria" then
       ($ss.hysteriaSettings.version // $ss.hysteria2Settings.version // $o.settings.version // $o.version) as $ver_raw
       | (if ($ver_raw == 1 or $ver_raw == "1") then "hysteria" else "hysteria2" end) as $hy_ver
+      | ($port // 443) as $hy_port
       | ($usr.password // $usr.auth // $o.settings.password // $o.settings.auth // $ss.hysteriaSettings.auth // $ss.hysteriaSettings.password // $ss.hysteria2Settings.password // $ss.hysteria2Settings.auth // $o.password // $o.auth // $o.auth_str // "") as $pass
       | (if $o.obfs != null then $o.obfs
          elif ($o.settings.obfs | type) == "object" then $o.settings.obfs
@@ -286,18 +344,24 @@ def outbound2server($remarks):
          elif ($ss.hysteriaSettings.obfsPassword | nonempty) then { type: "salamander", password: $ss.hysteriaSettings.obfsPassword }
          elif ($o.obfs_password | nonempty) then { type: "salamander", password: $o.obfs_password }
          else null end) as $obfs_obj
-      | (if $o.tls != null then $o.tls
+      | (if $o.tls != null then
+           ($o.tls + (if ($o.tls.alpn == null or (($o.tls.alpn | type) == "array" and ($o.tls.alpn | length) == 0)) then { alpn: ["h3"] } else {} end))
          else { enabled: true,
                 server_name: ($q.sni | nonempty // $addr),
                 insecure: (if ($q.allowInsecure | truthy) then true else null end),
-                alpn: (if $q.alpn then ($q.alpn | split(",")) else ["h3"] end) } end) as $tls_obj
-      | if $hy_ver == "hysteria" then
-          mk("hysteria"; $name; $addr; ($port // 443); "udp"; "tls"; {
-            type: "hysteria", server: $addr, server_port: ($port // 443),
-            auth_str: $pass, obfs: $obfs_obj, tls: $tls_obj })
+                alpn: (if ($q.alpn | nonempty) then ($q.alpn | split(",")) else ["h3"] end) } end) as $tls_obj
+      | if (valid_hp($addr; $hy_port) | not) then
+          mk($hy_ver; $name; ($addr // ""); ($hy_port // 0); "udp"; "tls"; { unsupported: ("некорректный outbound " + $hy_ver) })
+        elif $hy_ver == "hysteria" then
+          (if ($obfs_obj | type) == "object" then ($obfs_obj.password | nonempty // $obfs_obj.type | nonempty)
+           elif ($obfs_obj | type) == "string" then ($obfs_obj | nonempty)
+           else null end) as $hy1_obfs
+          | mk("hysteria"; $name; $addr; $hy_port; "udp"; "tls"; {
+              type: "hysteria", server: $addr, server_port: $hy_port,
+              auth_str: $pass, obfs: $hy1_obfs, tls: $tls_obj })
         else
-          mk("hysteria2"; $name; $addr; ($port // 443); "udp"; "tls"; {
-            type: "hysteria2", server: $addr, server_port: ($port // 443),
+          mk("hysteria2"; $name; $addr; $hy_port; "udp"; "tls"; {
+            type: "hysteria2", server: $addr, server_port: $hy_port,
             password: $pass, obfs: $obfs_obj, tls: $tls_obj,
             up_mbps: ($o.settings.up_mbps // $o.up_mbps // null),
             down_mbps: ($o.settings.down_mbps // $o.down_mbps // null) })

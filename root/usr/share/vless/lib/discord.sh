@@ -24,14 +24,15 @@ effective_settings() {
 	act="$(discord_active)"
 	[ -f "$RUN/discord.vpn_only" ] && only=true
 	settings_json | jq -c --arg act "$act" --argjson only "$only" \
-		--argjson dom "$(jq -n -c -L "$LIB" 'include "presets"; presets.discord.domains')" '
+		--argjson dom "$(jq -n -c -L "$LIB" 'include "presets"; presets.discord.domains')" \
+		--argjson dc_cidrs "$(jq -n -c -L "$LIB" 'include "presets"; presets.discord.cidrs // []')" '
 		if $only then (.scope = "selected" | .mode = "all" | .devices = [] | .presets = ["discord"] | .proxy_domains = [])
 		elif (.discord_mode // "off") == "off" then .
 		elif $act == "zapret" then
-			(.direct_domains = ((.direct_domains + $dom) | unique) | .presets = (.presets - ["discord"]) | .zapret_udp = true)
+			(.direct_domains = ((.direct_domains + $dom) | unique) | .presets = (.presets - ["discord"]) | .proxy_domains = (.proxy_domains - $dc_cidrs) | .zapret_udp = true)
 		elif $act == "vpn" then (.presets = ((.presets + ["discord"]) | unique))
 		else . end
-		| if (.ai_selected // "same") != "same" and .scope == "selected" then
+		| if ($only | not) and (.ai_selected // "same") != "same" and .scope == "selected" then
 			.presets = ((.presets + ["ai"]) | unique)
 		  else . end'
 }

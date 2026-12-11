@@ -8,7 +8,7 @@ cron_spec() {
 }
 
 sync_cron() {
-	local n f="${VLESS_CRON:-/etc/crontabs/root}"
+	local n f="${VLESS_CRON:-/etc/crontabs/root}" grc
 	n="$(cfg update_interval 24)"
 	mkdir -p "$(dirname "$f")"
 	[ -f "$f" ] || { touch "$f"; chmod 600 "$f" 2>/dev/null; }

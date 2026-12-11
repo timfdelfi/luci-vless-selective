@@ -14,9 +14,9 @@ cmd_status() {
 		active="${now_act#s-}"
 		local conn_head
 		conn_head="$(api GET /connections | head -c 2048 2>/dev/null)"
-		up="$(printf '%s' "$conn_head" | sed -n 's/.*"uploadTotal"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')"
-		down="$(printf '%s' "$conn_head" | sed -n 's/.*"downloadTotal"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')"
-		since="$(cat "$RUN/up_since" 2>/dev/null)"
+		up="$(printf '%s' "$conn_head" | sed -n 's/.*"uploadTotal"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1 | tr -cd '0-9')"
+		down="$(printf '%s' "$conn_head" | sed -n 's/.*"downloadTotal"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1 | tr -cd '0-9')"
+		since="$(tr -cd '0-9' < "$RUN/up_since" 2>/dev/null)"
 		if [ -s "$RUN/traffic.prev" ]; then
 			local prev_t prev_u prev_d dt
 			read -r prev_t prev_u prev_d < "$RUN/traffic.prev" 2>/dev/null
@@ -35,7 +35,7 @@ cmd_status() {
 		[ -n "$err" ] || err="$(grep -iE 'fatal|error' "$RUN/sing-box.log" 2>/dev/null | log_noise | tail -n1 | cut -c1-300)"
 	fi
 	local other=false mine="" p ipj=null
-	[ -s "$RUN/ip.json" ] && ipj="$(cat "$RUN/ip.json")"
+	[ -s "$RUN/ip.json" ] && jq -e 'type=="object"' "$RUN/ip.json" >/dev/null 2>&1 && ipj="$(cat "$RUN/ip.json")"
 	mine="$(cat "$PIDFILE" 2>/dev/null)"
 	for p in $(pgrep -x sing-box 2>/dev/null); do [ "$p" != "$mine" ] && other=true; done
 	jq -n -c --argjson running "$running" --argjson ready "$ready" --arg active "$active" \
@@ -57,11 +57,14 @@ cmd_state() {
 	# пользователю LuCI с доступом к приложению, поэтому наружу отдаём только хост:
 	# интерфейс всё равно URL не показывает, а ключи всех подписок хранятся в пути.
 	# Разбор без регулярных выражений — jq на роутерах часто без Oniguruma.
+	local srv src
+	srv="$(jq -c 'map(del(.outbound))' "$SERVERS" 2>/dev/null)"; [ -n "$srv" ] || srv='[]'
+	src="$(jq -c 'map(if .url then .url = ((.url | split("://")) as $p
+		| if ($p|length) > 1 then ($p[0] + "://" + ($p[1] | split("/")[0])) else "<скрыто>" end)
+		else . end)' "$SOURCES" 2>/dev/null)"; [ -n "$src" ] || src='[]'
 	jq -n -c \
-		--argjson servers "$(jq -c 'map(del(.outbound))' "$SERVERS")" \
-		--argjson sources "$(jq -c 'map(if .url then .url = ((.url | split("://")) as $p
-			| if ($p|length) > 1 then ($p[0] + "://" + ($p[1] | split("/")[0])) else "<скрыто>" end)
-			else . end)' "$SOURCES")" \
+		--argjson servers "$srv" \
+		--argjson sources "$src" \
 		--argjson settings "$(settings_json)" \
 		--argjson status "$(cmd_status)" \
 		--argjson delays "$delays" \
@@ -110,8 +113,8 @@ cmd_selftest() {
 		*server_port*) echo "разбор тестовой ссылки: ok" ;;
 		*) echo "разбор тестовой ссылки: ОШИБКА: $n" ;;
 	esac
-	# Проверка версии jq (walk нужен в build.jq clean)
-	jq --version 2>/dev/null | awk -F- '{print $2}' | awk -F. '{if ($1<1 || ($1==1 && $2<6)) print "ПРЕДУПРЕЖЕНИЕ: jq " $0 " — walk() может не работать, обновите jq"}'
+	# Проверка версии jq (walk нужен в parse.jq clean)
+	jq --version 2>/dev/null | awk -F- '{print $2}' | awk -F. '{if ($1<1 || ($1==1 && $2<6)) print "ПРЕДУПРЕЖДЕНИЕ: jq " $0 " — walk() может не работать, обновите jq"}'
 	# Быстрая проверка доступности интернета (через gstatic)
 	curl -s -m 3 "https://www.gstatic.com/generate_204" >/dev/null 2>&1 && echo "интернет: ok" || echo "интернет: НЕДОСТУПЕН (проверьте WAN)"
 }

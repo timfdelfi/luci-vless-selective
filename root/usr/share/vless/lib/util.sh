@@ -80,6 +80,7 @@ lock() {
 	while ! mkdir "$LOCKDIR" 2>/dev/null; do
 		p="$(cat "$LOCKDIR/pid" 2>/dev/null)"
 		if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then rm -rf "$LOCKDIR"; continue; fi
+		if [ -z "$p" ] && [ $i -ge 3 ]; then rm -rf "$LOCKDIR"; continue; fi
 		i=$((i + 1)); [ $i -gt 100 ] && return 1
 		sleep 1
 	done

@@ -5,32 +5,38 @@ VLESS="${VLESS_BIN:-/usr/bin/vless}"
 RUN="${VLESS_RUN:-/var/run/vless}"
 
 log_err() {
-	[ -s "$RUN/rpcd.err" ] || return 0
+	local errf="${2:-$RUN/rpcd.err}"
+	[ -s "$errf" ] || return 0
 	local msg
-	msg="$(tr '\n' ' ' < "$RUN/rpcd.err" 2>/dev/null | cut -c 1-200 2>/dev/null)"
+	msg="$(tr '\n' ' ' < "$errf" 2>/dev/null | cut -c 1-200 2>/dev/null)"
 	[ -n "$msg" ] && logger -t vless "rpcd $1: $msg" 2>/dev/null
 }
 
-# run КОМАНДА [АРГУМЕНТЫ…] — вызвать бэкенд; stderr логируется в $RUN/rpcd.err
+# run КОМАНДА [АРГУМЕНТЫ…] — вызвать бэкенд; stderr логируется в $RUN/rpcd.$$.err
 run() {
-	local out
-	out="$("$VLESS" "$@" 2>"$RUN/rpcd.err")"
+	local out errf="$RUN/rpcd.$$.err"
+	out="$("$VLESS" "$@" 2>"$errf")"
 	if [ -n "$out" ] && printf '%s' "$out" | jq -e . >/dev/null 2>&1; then
+		rm -f "$errf"
 		printf '%s\n' "$out"
 	else
 		# Логируем stderr бэкенда для диагностики
-		log_err "$1"
+		log_err "$1" "$errf"
+		rm -f "$errf"
 		printf '{"ok":false,"error":"Бэкенд не ответил (команда %s). Выполните на роутере: vless selftest"}\n' "$1"
 	fi
 }
 
 # run_discord КОМАНДА [АРГУМЕНТЫ…] — то же для vless-discord
 run_discord() {
-	local out
-	out="$("${VLESS_DISCORD_BIN:-/usr/bin/vless-discord}" "$@" 2>"$RUN/rpcd.err")"
+	local out errf="$RUN/rpcd.$$.err"
+	out="$("${VLESS_DISCORD_BIN:-/usr/bin/vless-discord}" "$@" 2>"$errf")"
 	if [ -n "$out" ] && printf '%s' "$out" | jq -e . >/dev/null 2>&1; then
+		rm -f "$errf"
 		printf '%s\n' "$out"
 	else
+		log_err "discord-$1" "$errf"
+		rm -f "$errf"
 		printf '{"ok":false,"error":"Модуль Discord не ответил. Выполните на роутере: vless-discord selftest"}\n'
 	fi
 }
@@ -72,11 +78,14 @@ JSON
 			state|status|devices|logs|check|clear|clearlog|connect|disconnect|export)
 				run "$2" ;;
 			import)
-				out="$(printf '%s' "$IN" | "$VLESS" import 2>"$RUN/rpcd.err")"
+				errf="$RUN/rpcd.$$.err"
+				out="$(printf '%s' "$IN" | "$VLESS" import 2>"$errf")"
 				if [ -n "$out" ] && printf '%s' "$out" | jq -e . >/dev/null 2>&1; then
+					rm -f "$errf"
 					printf '%s\n' "$out"
 				else
-					log_err import
+					log_err import "$errf"
+					rm -f "$errf"
 					printf '{"ok":false,"error":"Не удалось импортировать настройки"}\n'
 				fi ;;
 			fetch-core)
@@ -95,11 +104,14 @@ JSON
 				# Текст со ссылками идёт через stdin, а не через аргумент командной строки:
 				# argv виден всем локальным пользователям в /proc/*/cmdline, а там —
 				# полные ключи vless и токены подписок.
-				out="$(printf '%s' "$IN" | jq -j '.text // empty' 2>/dev/null | "$VLESS" add 2>"$RUN/rpcd.err")"
+				errf="$RUN/rpcd.$$.err"
+				out="$(printf '%s' "$IN" | jq -j '.text // empty' 2>/dev/null | "$VLESS" add 2>"$errf")"
 				if [ -n "$out" ] && printf '%s' "$out" | jq -e . >/dev/null 2>&1; then
+					rm -f "$errf"
 					printf '%s\n' "$out"
 				else
-					log_err add
+					log_err add "$errf"
+					rm -f "$errf"
 					printf '{"ok":false,"error":"Не удалось добавить серверы"}\n'
 				fi ;;
 			discord-status)
@@ -111,8 +123,16 @@ JSON
 					*) echo '{"ok":false,"error":"unknown action"}' ;;
 				esac ;;
 			set)
-				out="$(printf '%s' "$IN" | jq -c '.settings // {}' | "$VLESS" set 2>"$RUN/rpcd.err")"
-				if [ -n "$out" ]; then printf '%s\n' "$out"; else echo '{"ok":false,"error":"Не удалось сохранить настройки"}'; fi ;;
+				errf="$RUN/rpcd.$$.err"
+				out="$(printf '%s' "$IN" | jq -c '.settings // {}' | "$VLESS" set 2>"$errf")"
+				if [ -n "$out" ] && printf '%s' "$out" | jq -e . >/dev/null 2>&1; then
+					rm -f "$errf"
+					printf '%s\n' "$out"
+				else
+					log_err set "$errf"
+					rm -f "$errf"
+					echo '{"ok":false,"error":"Не удалось сохранить настройки"}'
+				fi ;;
 			*)
 				echo '{"ok":false,"error":"unknown method"}' ;;
 		esac

@@ -76,7 +76,7 @@ jobs:
       # никогда не выполнялась: sing-box в CI не стоял, и run.sh её пропускал.
       - name: Установить sing-box
         run: |
-          VER=1.12.0
+          VER=1.13.21
           URL="https://github.com/SagerNet/sing-box/releases/download/v${VER}/sing-box-${VER}-linux-amd64.tar.gz"
           curl -fsSL "$URL" | tar -xz -C /tmp
           sudo install -m 0755 "/tmp/sing-box-${VER}-linux-amd64/sing-box" /usr/local/bin/sing-box
@@ -163,6 +163,19 @@ jobs:
           done
           echo "ok: права 0755 на месте"
 
+      - name: Проверить права на исполнение в tar.gz и zip
+        run: |
+          cd dist && rm -rf _t _z && mkdir _t _z
+          tar xzf vless-vpn.tar.gz -C _t
+          unzip -q vless-vpn.zip -d _z
+          for d in _t _z; do
+            for f in root/usr/bin/vless root/usr/bin/vless-discord root/usr/libexec/rpcd/vless root/etc/init.d/vless root/etc/init.d/vless-discord install.sh uninstall.sh; do
+              [ -x "$d/vless-vpn/$f" ] || { echo "НЕ исполняемый в $d: $f"; exit 1; }
+            done
+          done
+          rm -rf _t _z
+          echo "ok: права 0755 в tar.gz и zip"
+
       - name: Проверить, что файлы собраны (dist)
         run: ls -l dist/
 
@@ -197,9 +210,37 @@ jobs:
       - name: Собрать
         run: sh build.sh
 
+      - name: Сформировать описание релиза
+        run: |
+          VER="$(tr -d '\r\n' < VERSION)"
+          BASE="${VER%-*}"
+          echo "RELEASE_NAME=luci-vless-selective $BASE" >> "$GITHUB_ENV"
+          NOTES="$(awk -v ver="$BASE" '
+            $0 ~ "^## \\[" ver "\\]" { in_sec=1; next }
+            in_sec && /^## \[/ { exit }
+            in_sec { print }
+          ' CHANGELOG.md | sed '/./,$!d' | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}')"
+          {
+            printf '## Что нового в %s\n\n' "$BASE"
+            printf '%s\n\n' "$NOTES"
+            printf '### Контрольные суммы (SHA-256)\n```\n'
+            cat dist/SHA256SUMS
+            printf '```\n\n'
+            printf '### Установка\n\n'
+            printf -- '- **Windows:** распакуйте `vless-vpn.zip` и запустите `INSTALL.bat`.\n'
+            printf -- '- **Linux / роутер:** используйте `vless-vpn.tar.gz` и `install.sh`.\n'
+            printf -- '- **OpenWrt 24.10 и старше:** `opkg install luci-vless-selective_%s_all.ipk`.\n' "$VER"
+            printf -- '- **Установка одной командой:**\n'
+            printf '  ```sh\n'
+            printf '  curl -fsSL https://github.com/timfdelfi/luci-vless-selective/releases/latest/download/install.sh | sh\n'
+            printf '  ```\n'
+          } > dist/RELEASE_NOTES.md
+
       - name: Опубликовать
         uses: softprops/action-gh-release@v2
         with:
+          name: ${{ env.RELEASE_NAME }}
+          body_path: dist/RELEASE_NOTES.md
           files: |
             dist/vless-vpn.tar.gz
             dist/vless-vpn.zip

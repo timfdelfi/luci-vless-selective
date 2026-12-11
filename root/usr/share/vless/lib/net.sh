@@ -163,19 +163,45 @@ net_up() {
 			if ip -6 rule add iif "$dev" unreachable pref 9100 2>/dev/null; then note_pref_v6 9100; else v6ok=0; fi
 		done
 		[ "$v6ok" = 1 ] || logger -t vless "не удалось заблокировать IPv6 (нужен пакет ip-full): трафик IPv6 может идти мимо VPN" 2>/dev/null
+
+		# Фильтруем AAAA-записи в dnsmasq, чтобы клиенты не пытались ходить по IPv6,
+		# который выше заблокирован (иначе у клиентов виснут HTTPS-соединения)
+		local prev_fa
+		prev_fa="$(uci -q get dhcp.@dnsmasq[0].filter_aaaa || echo 0)"
+		if [ "$prev_fa" != "1" ]; then
+			mkdir -p "$RUN"
+			[ -f "$RUN/filter_aaaa.prev" ] || printf '%s' "$prev_fa" > "$RUN/filter_aaaa.prev"
+			uci -q set dhcp.@dnsmasq[0].filter_aaaa=1
+			uci -q commit dhcp
+		fi
 	fi
 
 	# DNS: dnsmasq спрашивает sing-box (через VPN); в выборочном режиме он же заполняет набор адресов
-	local d; d="$(dnsmasq_dir)"
+	local d need_dns=0; d="$(dnsmasq_dir)"
 	if [ -n "$d" ]; then
 		{
 			if [ "$(cfg dns_mode vpn)" = "vpn" ]; then
-				echo "server=$DNS_LISTEN"; echo "strict-order"; if kill_switch_on; then echo "no-resolv"; fi
+				echo "server=$DNS_LISTEN"; echo "strict-order"; echo "no-resolv"
 			fi
 			[ -s "$RUN/nftset.conf" ] && cat "$RUN/nftset.conf"
-		} > "$d/vless.conf"
-		chmod 644 "$d/vless.conf"
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1
+		} > "$RUN/vless.dns.conf"
+		if [ -s "$RUN/vless.dns.conf" ]; then
+			chmod 644 "$RUN/vless.dns.conf"
+			if ! cmp -s "$RUN/vless.dns.conf" "$d/vless.conf" 2>/dev/null; then
+				mv "$RUN/vless.dns.conf" "$d/vless.conf"
+				need_dns=1
+			else
+				rm -f "$RUN/vless.dns.conf"
+			fi
+		else
+			rm -f "$RUN/vless.dns.conf"
+			if [ -f "$d/vless.conf" ]; then
+				rm -f "$d/vless.conf"
+				need_dns=1
+			fi
+		fi
+		[ -f "$RUN/filter_aaaa.prev" ] && need_dns=1
+		[ "$need_dns" = 1 ] && /etc/init.d/dnsmasq restart >/dev/null 2>&1
 	else
 		# Раньше этот случай проходил молча: VPN показывался подключённым, но DNS уходил
 		# мимо туннеля, а набор адресов выборочного режима оставался пустым.
@@ -186,23 +212,42 @@ net_up() {
 }
 
 net_down() {
-	local d f i=0 p
-	# Дождаться, пока net_up закончит: иначе он добавит правила уже после их удаления.
-	while net_up_running && [ $i -lt 45 ]; do sleep 1; i=$((i + 1)); done
-	# Если net_up завис — убиваем принудительно, иначе stop висит вечно
+	local d f i=0 p need_dns=0
+	# Если net_up ещё выполняется — прерываем его, чтобы не ждать зря и не дать добавить правила
 	p="$(cat "$RUN/net_up.pid" 2>/dev/null)"
 	if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
-		kill -KILL "$p" 2>/dev/null
-		logger -t vless "net_up завис (pid $p), убит принудительно" 2>/dev/null
+		kill -TERM "$p" 2>/dev/null
+		while [ $i -lt 5 ]; do
+			kill -0 "$p" 2>/dev/null || break
+			sleep 1
+			i=$((i + 1))
+		done
+		if kill -0 "$p" 2>/dev/null; then
+			kill -KILL "$p" 2>/dev/null
+			logger -t vless "net_up завис (pid $p), убит принудительно" 2>/dev/null
+		fi
 	fi
 	rm -f "$RUN/net_up.pid"
 	del_rules; del_rules -6
 	ip route flush table $TABLE 2>/dev/null
 	selective_down
 	d="$(dnsmasq_dir)"
+	if [ -f "$RUN/filter_aaaa.prev" ]; then
+		local prev_fa
+		prev_fa="$(cat "$RUN/filter_aaaa.prev" 2>/dev/null || echo 0)"
+		if [ "$prev_fa" = "0" ] || [ -z "$prev_fa" ]; then
+			uci -q delete dhcp.@dnsmasq[0].filter_aaaa
+		else
+			uci -q set "dhcp.@dnsmasq[0].filter_aaaa=$prev_fa"
+		fi
+		uci -q commit dhcp
+		rm -f "$RUN/filter_aaaa.prev"
+		need_dns=1
+	fi
 	if [ -n "$d" ] && [ -f "$d/vless.conf" ]; then
 		rm -f "$d/vless.conf"
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1
+		need_dns=1
 	fi
+	[ "$need_dns" = 1 ] && /etc/init.d/dnsmasq restart >/dev/null 2>&1
 	rm -f "$RUN/up_since" "$RUN/ip.json"
 }

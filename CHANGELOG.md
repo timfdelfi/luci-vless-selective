@@ -7,14 +7,56 @@
 ## [Не выпущено]
 
 
+## [1.4.0] - 2026-12-11
+
+### Новые возможности
+- **Пресет маршрутизации TikTok (`tiktok`)**: домены TikTok, ByteDance, CDN и ключевые подсети (`AS396986`, `AS138699`) в режиме «Только выбранные сервисы». Добавлен чип в веб-интерфейсе LuCI, образец в панели проверки маршрута и алиас команды `test-route tiktok`.
+
+### Обновлено (домены и диапазоны IP)
+- **`presets.jq`**: актуализированы домены и подсети пресетов:
+  - **AI**: убраны слишком широкие `googleapis.com`, `accounts.google.com`, `cloud.google.com`, `apis.google.com`, `gateway.google.com` (перехватывали YouTube API, Play Store и сторонние сервисы Google); добавлены домены OpenAI (`chat.com`, `sora.com`, `oaistatsig.com`, `chatgpt.livekit.cloud`), Anthropic (`clau.de`, `claudeusercontent.com`), Antigravity/Google AI (`antigravity.google`, `antigravity-pa.googleapis.com`, `antigravity.googleapis.com`, `antigravity-unleash.goog`, `geller-pa.googleapis.com`, `robinfrontend-pa.googleapis.com`, `aida.googleapis.com`, `cloudaicompanion.googleapis.com`, `gemini.google`, `gemini.gstatic.com`, `ai.studio`, `jules.google`, `opal.google`, `stitch.withgoogle.com`, `gemma.ai`), GitHub Copilot, Cursor, Windsurf, DeepSeek, OpenRouter, ElevenLabs, Midjourney, Suno.
+  - **TikTok**: удалена общая подсеть AWS CloudFront `143.204.0.0/16` и Alibaba `161.117.0.0/16`, заменены на выделенные подсети ByteDance/TikTok (`AS396986`, `AS138699`); добавлены домены `tiktokcdn-us.com`, `tiktokw.eu`, `tiktokw.us`, `tiktokd.net`, `tiktokd.org`, `tiktokeu-cdn.com`, `tiktokrow-cdn.com`, `tiktok-row.net`, `tik-tokapi.com`, `ttlivecdn.com`, `ttcdn-us.com`, `ttoverseaus.net`, `bytedapm.com`.
+  - **Discord**: добавлены актуальные домены (`discord.app`, `discord.co`, `discord.dev`, `discord.gifts`, `discord.store`, `discord.tools`, `dis.gd`, `discordsays.com`, `discord-activities.com`, `discordactivities.com`, `discordpartygames.com`, `discordmerch.com`, `discordsez.com`, `discord-attachments-uploads-prd.storage.googleapis.com`) и голосовые подсети i3D.net `AS49544` (`138.128.136.0/21`, `5.200.14.128/25`).
+  - **Telegram**: добавлены `telegram.dog`, `tx.me`, `fragment.com`, `graph.org`, `comments.app`, `telegram.space`, `ton.org`; диапазоны IP сверены с `core.telegram.org/resources/cidr.txt`.
+  - **Meta**: добавлены `m.me`, `ig.me`, `whatsapp.biz`, `threads.com`, `meta.ai`, `oculus.com` и основные IPv4-блоки `AS32934` для звонков и прямых соединений.
+  - **YouTube / X / 18+ / РФ**: добавлены CDN- и вспомогательные домены (`yt.be`, `yt3.googleusercontent.com`, `youtubeembeddedplayer.googleapis.com`, `wide-youtube.l.google.com`, `ytimg.l.google.com`, `twttr.net`, `pscp.tv`, `periscope.tv`, `tweetdeck.com`, `twitter.biz`, `xnxx-cdn.com`, `rdtcdn.com`, `ypncdn.com`, `sb-cd.com`, `highwebmedia.com`, `mmcdn.com`, `doppiocdn.*`, `vkuser*.net`, `cdn-vk.net`, `wbstatic.net`, `2gis.com`); список `ru_suffixes` вынесен в единый источник `presets.jq`.
+
+### Исправления
+- **Совместимость с `sing-box 1.13+`**: убран избыточный `detour: "direct"` у `dns-direct` и `dns-bootstrap` в `build.jq` (вызывал фатальную ошибку `detour to an empty direct outbound makes no sense` при запуске).
+- **DNS через VPN (`build.jq`)**: для удалённого DNS по IP (`1.1.1.1`, `8.8.8.8`, `9.9.9.9`) по умолчанию используется DoH (`https`, порт 443) вместо DoT (порт 853), что устраняет таймауты резолва Discord/YouTube и пустой `nftset` на серверах/провайдерах, блокирующих порт 853 (явный `tls://...` по-прежнему доступен).
+- **Совместимость с OpenWrt 25.12 / `nftables 1.1.x` (`selective.sh`)**: переименована цепочка `chain fwd` → `chain dot_fwd` (слово `fwd` стало зарезервированным и ломало выборочный режим).
+- **`build.jq`**: в выборочном режиме (`scope=selected`) локальный `mixed-in` (`127.0.0.1:2080`) направлен в `proxy` (чтобы `vless check` и резервная загрузка через прокси шли через VPN); правило блокировки QUIC (`UDP/443`) для ИИ-доменов перенесено перед правилом `outbound: "ai-proxy"`; устранена утечка UDP-портов `50101:65535` при `zapret_udp=true` (оставлены только голосовые порты Discord `19294:19344` и `50000:50100`).
+- **`parse.jq`**: для Hysteria/Hysteria2 из JSON-подписок пустые значения `alpn: []` и `alpn: [""]` заменяются на `["h3"]`; исправлен строковый формат `obfs` для Hysteria v1 и пропуск `obfs=none`; снятие скобок `[...]` у IPv6 в legacy base64 `ss://`; добавлены проверки `valid_hp` и учётных данных в Xray-JSON outbound и регистронезависимый разбор схемы.
+- **`probe.sh`**: исправлена опечатка `ascii_uppercase` → `ascii_upcase` в `ip_lookup()` (из-за неё `vless check` возвращал `ip: null`); реализовано чистое сопоставление IPv4 CIDR в `test-route`; добавлена проверка `discord_mode != off`; добавлена защита от нечисловых HTTP-кодов и корректная обработка `is_not_ru: null` в `probe_deep_check`.
+- **`lifecycle.sh`**: добавлено перенаправление `stderr` `sing-box` в `sing-box.log` (чтобы фатальные ошибки старта отображались в статусе и вкладке «Журнал»); `cmd_fetch_core` поддерживает `sing-box 2.0+` и не оставляет пустые временные каталоги.
+- **`main.js`**: исправлен `drawDevices` (`ReferenceError: self is not defined` при выборе устройства), ложное срабатывание `markDirty` при проверке маршрута и импорте файла, асинхронная перерисовка настроек после `importBackup`, валидация `remote_dns` для голого IPv6 и отображение неизвестного региона выхода (`is_not_ru === null`).
+- **Бэкенд и конфиги**: приведены к единым значениям `auto_tolerance=80` и `discord_offload=1` в `/etc/config/vless`; добавлена валидация портов DNS в `validate.sh`; смена `discord_offload` сразу переприменяет `vless-discord` в `settings.sh`; `discord.vpn_only` изолирован от `ai_selected` в `discord.sh`; `cmd_refresh` сбрасывает исчезнувший `ai_selected` в `subscriptions.sh`; устранены гонки `rpcd.err` и лишние перезапуски `dnsmasq` в `net.sh` и `rpcd/vless`.
+- **Discord / Flowseal 2.0**: в `discord-strategies.conf` убрана зависимость `s2`/`s3` от удалённого `quic_initial_dbankcloud_ru.bin` и добавлены профили `s9`/`s10`; `vless-discord` корректно обрабатывает релизы Flowseal с `winws2.exe` без ежедневного повторного скачивания и очищает `nft`/`offload` в ветке `vpn` команды `cmd_auto`.
+- **Сборка и установщик**: в `build.sh` добавлен файл `VERSION` в архивы `vless-vpn.tar.gz`/`vless-vpn.zip` (нужен для `INSTALL.bat`); в `install.sh` добавлена проверка целостности `main.js` и меню LuCI.
+
+### Безопасность
+- **`vless fetch-core` проверяет sha256.** Архив `sing-box` скачивается в файл и сверяется с контрольной суммой из данных релиза GitHub API, как в `install.sh`. Без совпадения (или без суммы в релизе) бинарник не ставится. Убрана жёсткая запасная версия `v1.14.4`; версию можно закрепить переменной `VLESS_SINGBOX_TAG`.
+- **Валидация `import`**: отклонение небезопасных URL подписок (`file://` и прочих схем кроме `http://`/`https://`) и защита от path traversal в идентификаторах.
+
+### Тесты, сборка и документация
+- Добавлен `tests/fetchcore.sh` (верная сумма, неверная сумма, отсутствие суммы, поддержка `sing-box 2.0+`) и расширены тесты `tests/run.sh`, `tests/backend.sh`, `tests/discord.sh`.
+- В CI проверяются права на исполнение скриптов не только в `.ipk`, но и в `vless-vpn.tar.gz` и `vless-vpn.zip`.
+- В `README.md` и `README.en.md` добавлен раздел «Важно знать»: работа под `root`, сторонние компоненты Discord-обхода, ответственность пользователя.
+
+
 ## [1.3.9] - 2026-11-14
 
 ### Добавлено
 - **Выделенный сервер для нейросетей и ИИ (`ai-proxy`)**: отдельный селектор в `sing-box` и опция «Сервер для нейросетей и ИИ» в настройках. ChatGPT, Claude, Gemini, Antigravity, HuggingFace и другие ИИ-сервисы могут маршрутизироваться через отдельную страну или сервер независимо от основного VPN.
-- **Инструмент интерактивной проверки маршрутизации и метода обхода (`test-route`)**: плашка проверки в веб-интерфейсе LuCI. Позволяет ввести любой домен/IP (или кликнуть по быстрым чипам ChatGPT, Claude, Gemini, Discord, YouTube, Яндекс) и мгновенно увидеть расчётный маршрут (напрямую, основной VPN или сервер ИИ), сработавшее правило, используемый сервер и замерить пинг.
+- **Инструмент интерактивной проверки маршрутизации и метода обхода (`test-route`)**: плашка проверки в веб-интерфейсе LuCI. Позволяет ввести любой домен/IP (или кликнуть по быстрым чипам Gemini, Antigravity, ChatGPT, Claude, Discord, YouTube, Яндекс) и мгновенно увидеть расчётный маршрут (напрямую, основной VPN или сервер ИИ), сработавшее правило, используемый сервер и замерить пинг.
+- **Глубокая проверка доступности ИИ и геолокации (`deep check`)**:
+  - Реальный HTTPS-запрос к сервису через туннель с замером задержки и кода статуса (HTTP 200, 404, 401).
+  - Проверка реальной геолокации выхода («не с рашки») через `api.ipify.org` и проверку GoogleBar (`this.gbar_`) на `gemini.google.com` (детектирование регионов `co.uk`, `de`, `us` против `ru`).
+  - Проверка API Antigravity / Google Cloud Code (`daily-cloudcode-pa.googleapis.com`) на ответ Google ESF Frontend без региональных блокировок.
 - Добавлены команды rpcd и CLI: `vless select-ai <same|auto|id>` и `vless test-route <цель>`.
 
 ### Исправлено
+- **Маршрутизация Gemini и Antigravity (`presets.jq`)**: добавлены недостающие бэкенды Cloud Code и Google API (`cloudcode-pa.googleapis.com`, `daily-cloudcode-pa.googleapis.com`, `cloudcode-pa.clients6.google.com`, `clients6.google.com`, `apis.google.com`, `gateway.google.com`), устранена ошибка HTTP 400 (User location is not supported) в выборочном режиме.
 - **Критический баг BusyBox `tr`**: утилита `tr` в OpenWrt BusyBox не поддерживает классы `[:upper:]`/`[:lower:]` и транслировала буквы посимвольно (буква `u` заменялась на `l`, превращая `claude.ai` в `clalde.ai`). Заменено на стандартный диапазон `tr 'A-Z' 'a-z'`.
 - **Визуальный глитч кнопки в интерфейсе LuCI**: устранена ошибка `[object HTMLElement] Проверить` при сбросе спиннера загрузки. Теперь иконка лупы плавно анимируется (`spin`) и возвращается в исходный вид без строковой коэрции.
 - Валидация Remote DNS в веб-интерфейсе LuCI: добавлена поддержка DoH (`https://`), DoT (`tls://`), UDP и IPv6-адресов.

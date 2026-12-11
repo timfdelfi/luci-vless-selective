@@ -13,14 +13,6 @@
 
 include "presets";
 
-def ru_suffixes: [
-  ".ru", ".su", ".xn--p1ai", ".xn--80asehdb", ".xn--80aswg",
-  "yandex.net", "yandex.com", "yastatic.net", "ya.cc",
-  "vk.com", "vk.me", "vkuser.net", "userapi.com", "vk-cdn.net", "vkontakte.ru",
-  "sberbank.com", "mail.ru", "ok.ru", "mycdn.me", "tinkoff.ru", "kinopoisk.ru",
-  "avito.st", "ozon.ru", "wb.ru", "wildberries.ru", "gosuslugi.ru", "mos.ru"
-];
-
 
 # без регулярных выражений: на роутерах jq часто собран без Oniguruma
 def isdigits: length > 0 and (explode | all(. >= 48 and . <= 57));
@@ -32,18 +24,19 @@ def is_domainlike: is_ip | not;
 # Пользователь пишет «*.example.org». nft-часть уже снимала «*.», а здесь оставалось
 # голое «*.example.org», из-за чего sing-box check падал и кнопка «Подключить»
 # не работала вовсе. Приводим оба пути к одному виду: снять «*.», отбросить прочие «*».
-def plain: ltrimstr("*.") | select(contains("*") | not);
+def ne($d): if . == null or . == "" then $d else . end;
+def plain: ascii_downcase | ltrimstr("*.") | ltrimstr(".") | select(. != "" and (contains("*") | not));
 
 def parse_dns($val; $default_type; $default_srv):
   ($val // "") as $v
-  | if $v == "" then { type: $default_type, server: $default_srv }
+  | if $v == "" then { type: $default_type, server: $default_srv } + (if $default_type == "https" then { path: "/dns-query" } else {} end)
     elif ($v | startswith("tls://")) then
       ($v | ltrimstr("tls://")) as $raw
       | ($raw | split(":")[0]) as $host
       | ($raw | split(":")[1]) as $port
       | { type: "tls", server: $host }
         + (if ($host | is_domainlike) then { domain_resolver: "dns-bootstrap" } else {} end)
-        + (if $port then { server_port: ($port | tonumber) } else {} end)
+        + (if ($port != null and ($port | isdigits)) then { server_port: ($port | tonumber) } else {} end)
     elif ($v | startswith("https://")) then
       ($v | ltrimstr("https://")) as $raw
       | ($raw | split("/")[0]) as $hp
@@ -52,14 +45,16 @@ def parse_dns($val; $default_type; $default_srv):
       | ($hp | split(":")[1]) as $port
       | { type: "https", server: $host, path: $path }
         + (if ($host | is_domainlike) then { domain_resolver: "dns-bootstrap" } else {} end)
-        + (if $port then { server_port: ($port | tonumber) } else {} end)
+        + (if ($port != null and ($port | isdigits)) then { server_port: ($port | tonumber) } else {} end)
     elif ($v | startswith("udp://")) then
       ($v | ltrimstr("udp://")) as $raw
       | ($raw | split(":")[0]) as $host
       | ($raw | split(":")[1]) as $port
-      | { type: "udp", server: $host } + (if $port then { server_port: ($port | tonumber) } else {} end)
+      | { type: "udp", server: $host } + (if ($port != null and ($port | isdigits)) then { server_port: ($port | tonumber) } else {} end)
     else
       { type: $default_type, server: $v }
+        + (if $default_type == "https" then { path: "/dns-query" } else {} end)
+        + (if ($v | is_domainlike) then { domain_resolver: "dns-bootstrap" } else {} end)
     end;
 
 ($servers[0] // []) as $all
@@ -90,16 +85,16 @@ def parse_dns($val; $default_type; $default_srv):
 | ($s.block_quic != false) as $quic
 
 | {
-    log: { level: ($s.log_level // "warn"), timestamp: true, output: $logfile },
+    log: { level: ($s.log_level | ne("warn")), timestamp: true, output: $logfile },
 
     dns: {
       servers: [
-        (parse_dns($s.remote_dns; "tls"; "1.1.1.1") + { tag: "dns-remote", detour: "proxy" }),
-        (parse_dns($s.direct_dns; "udp"; ($s.bootstrap_dns // "77.88.8.8")) + { tag: "dns-direct" }),
-        { tag: "dns-bootstrap", type: "udp", server: ($s.bootstrap_dns // "77.88.8.8") }
+        (parse_dns($s.remote_dns; "https"; "1.1.1.1") + { tag: "dns-remote", detour: "proxy" }),
+        (parse_dns($s.direct_dns; "udp"; ($s.bootstrap_dns | ne("77.88.8.8"))) + { tag: "dns-direct" }),
+        { tag: "dns-bootstrap", type: "udp", server: ($s.bootstrap_dns | ne("77.88.8.8")) }
       ],
       rules: (
-        (parse_dns($s.direct_dns; "udp"; ($s.bootstrap_dns // "77.88.8.8")).server as $dh
+        (parse_dns($s.direct_dns; "udp"; ($s.bootstrap_dns | ne("77.88.8.8"))).server as $dh
          | if ($dh | is_domainlike) then [{ domain: [$dh], server: "dns-bootstrap" }] else [] end)
         + (if ($vpn_hosts | length) > 0 then [{ domain: $vpn_hosts, server: "dns-direct" }] else [] end)
         + (if ($dd_domains | length) > 0 then [{ domain_suffix: $dd_domains, server: "dns-direct" }] else [] end)
@@ -116,10 +111,10 @@ def parse_dns($val; $default_type; $default_srv):
     },
 
     inbounds: [
-      { type: "tun", tag: "tun-in", interface_name: ($s.tun_name // "vless0"),
+      { type: "tun", tag: "tun-in", interface_name: ($s.tun_name | ne("vless0")),
         address: ["172.19.0.1/30"], mtu: ($s.mtu // 1400),
-        auto_route: false, stack: ($s.tun_stack // "system") },
-      { type: "direct", tag: "dns-in", listen: ($s.dns_listen // "127.0.0.77"), listen_port: 53 },
+        auto_route: false, stack: ($s.tun_stack | ne("system")) },
+      { type: "direct", tag: "dns-in", listen: ($s.dns_listen | ne("127.0.0.77")), listen_port: 53 },
       { type: "mixed", tag: "mixed-in", listen: "127.0.0.1", listen_port: ($s.mixed_port // 2080) }
     ],
 
@@ -127,8 +122,8 @@ def parse_dns($val; $default_type; $default_srv):
       [ { type: "selector", tag: "proxy", outbounds: (["auto"] + $tags), default: $default },
         { type: "selector", tag: "ai-proxy", outbounds: (["proxy", "auto"] + $tags), default: $ai_default },
         { type: "urltest", tag: "auto", outbounds: $tags,
-          url: ($s.auto_test_url // "https://www.gstatic.com/generate_204"),
-          interval: ($s.auto_interval // "3m"), tolerance: ($s.auto_tolerance // 80) } ]
+          url: ($s.auto_test_url | ne("https://www.gstatic.com/generate_204")),
+          interval: ($s.auto_interval | ne("3m")), tolerance: ($s.auto_tolerance // 80) } ]
       + ($list | map(.outbound + { tag: ("s-" + .id) }))
       + [ { type: "direct", tag: "direct" } ]
     ),
@@ -146,17 +141,20 @@ def parse_dns($val; $default_type; $default_srv):
            else [] end)
         + (if ($dd_ips | length) > 0 then [{ ip_cidr: $dd_ips, outbound: "direct" }] else [] end)
         + (if ($dd_domains | length) > 0 then [{ domain_suffix: $dd_domains, outbound: "direct" }] else [] end)
-        # Discord: голос и демонстрация экрана — UDP 19294:19344 и 50000:65535, напрямую мимо туннеля
-        + (if ($s.zapret_udp == true) then [{ network: "udp", port_range: ["19294:19344", "50000:50100", "50101:65535"], outbound: "direct" }] else [] end)
-        # Выделенный сервер / маршрут для ИИ и нейросетей (Antigravity, Gemini, ChatGPT, Claude и др.)
+        # Discord: голос и демонстрация экрана — UDP 19294:19344 и 50000:50100, напрямую мимо туннеля
+        + (if ($s.zapret_udp == true) then [{ network: "udp", port_range: ["19294:19344", "50000:50100"], outbound: "direct" }] else [] end)
+        # Выделенный сервер / маршрут для ИИ и нейросетей (Antigravity, Gemini, ChatGPT, Claude и др.).
+        # Блокировка QUIC для ИИ-доменов должна стоять ДО правила outbound: "ai-proxy", иначе она недостижима.
+        + (if $quic and $route_ai and ($ai_domains | length) > 0 then [{ network: "udp", port: 443, domain_suffix: $ai_domains, action: "reject" }] else [] end)
         + (if $route_ai and ($ai_domains | length) > 0 then [{ domain_suffix: $ai_domains, outbound: "ai-proxy" }] else [] end)
         + (if $sel then
              # режем QUIC только у тех, кто идёт через VPN; остальной трафик не трогаем
              (if $quic and ($sel_domains | length) > 0 then [{ network: "udp", port: 443, domain_suffix: $sel_domains, action: "reject" }] else [] end)
              + (if $quic and ($sel_cidrs | length) > 0 then [{ network: "udp", port: 443, ip_cidr: $sel_cidrs, action: "reject" }] else [] end)
-             + (if $quic and $route_ai and ($ai_domains | length) > 0 then [{ network: "udp", port: 443, domain_suffix: $ai_domains, action: "reject" }] else [] end)
              + (if ($sel_domains | length) > 0 then [{ domain_suffix: $sel_domains, outbound: "proxy" }] else [] end)
              + (if ($sel_cidrs | length) > 0 then [{ ip_cidr: $sel_cidrs, outbound: "proxy" }] else [] end)
+             # Локальный mixed-in (127.0.0.1:2080) используется только самим роутером (vless check, fetch-core, резервная загрузка)
+             + [{ inbound: ["mixed-in"], outbound: "proxy" }]
            else
              (if ($s.bypass_ru == true) then [{ domain_suffix: ru_suffixes, outbound: "direct" }] else [] end)
            end)

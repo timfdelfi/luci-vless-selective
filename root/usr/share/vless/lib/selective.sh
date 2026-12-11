@@ -12,10 +12,11 @@ SEL_SET="vpn4"
 
 # selective_lists — строки «D домен» и «C подсеть» для выбранных пресетов и своих сайтов
 selective_lists() {
-	local keys pd
+	local keys pd dd
 	keys="$(effective_settings | jq -c '.presets // []')"
 	pd="$(effective_settings | jq -c '.proxy_domains // []')"
-	jq -n -r -L "$LIB" --argjson keys "$keys" --argjson pd "$pd" '
+	dd="$(effective_settings | jq -c '.direct_domains // []')"
+	jq -n -r -L "$LIB" --argjson keys "$keys" --argjson pd "$pd" --argjson dd "$dd" '
 		include "presets";
 		def isdigits: length > 0 and (explode | all(. >= 48 and . <= 57));
 		def is_ip: (split("/")[0]) as $a
@@ -23,45 +24,63 @@ selective_lists() {
 			  or ($a | contains(":"));
 		def is_ip4: (split("/")[0]) as $a
 			| ((($a | split(".")) | length) == 4 and (($a | split(".")) | all(isdigits)));
-		( $keys[] as $k | (presets[$k].domains // [])[] | "D " + . ),
-		( $keys[] as $k | (presets[$k].cidrs // [])[] | select(is_ip4) | "C " + . ),
-		# Набор vpn4 объявлен как ipv4_addr, поэтому IPv6-подсети в него попасть не могут.
-		# Раньше такая строка ломала nft add element целиком и отключала ВСЕ подсети разом.
-		( $pd[] | ltrimstr("*.") | select(contains("*") | not)
-			| if is_ip4 then "C " + . elif is_ip then empty else "D " + . end )
+		def clean_dom: ascii_downcase | ltrimstr("*.") | ltrimstr(".") | select(. != "" and (contains("*") | not));
+		($dd | map(select(type == "string") | clean_dom)) as $excl
+		| [
+			( $keys[] as $k | (presets[$k].domains // [])[] | ascii_downcase | select(. as $d | ($excl | index($d)) == null) | "D " + . ),
+			( $keys[] as $k | (presets[$k].cidrs // [])[] | select(is_ip4) | "C " + . ),
+			# Набор vpn4 объявлен как ipv4_addr, поэтому IPv6-подсети в него попасть не могут.
+			# Раньше такая строка ломала nft add element целиком и отключала ВСЕ подсети разом.
+			( $pd[] | select(type == "string") | clean_dom
+				| select(. as $d | ($excl | index($d)) == null)
+				| if is_ip4 then "C " + . elif is_ip then empty else "D " + . end )
+		  ] | unique | .[]
 	' 2>/dev/null
 }
 
 # selective_nft_conf — правила nftables для режима «выбранные»
 selective_nft_conf() {
-	local csv="" d rule set_decl=""
-	for d in $(uci -q get vless.main.devices 2>/dev/null); do
+	local csv="" d rule set_decl="" dot_filter=""
+	for d in $(eff devices); do
 		valid_cidr "$d" && csv="${csv:+$csv, }$d"
 	done
 	case "$(eff mode)" in
 		include)
-			if [ -n "$csv" ]; then rule="ip saddr { $csv } ip daddr @$SEL_SET meta mark set $SEL_MARK"; else rule=""; fi ;;
+			if [ -n "$csv" ]; then
+				rule="ip saddr { $csv } ip daddr @$SEL_SET meta mark set $SEL_MARK"
+				dot_filter="ip saddr { $csv } "
+			else
+				rule=""
+				dot_filter="return"
+			fi ;;
 		exclude)
 			if [ -n "$csv" ]; then
 				set_decl="  set excluded_devs { type ipv4_addr; flags interval; elements = { $csv }; }"
 				rule="ip saddr != @excluded_devs ip daddr @$SEL_SET meta mark set $SEL_MARK"
+				dot_filter="ip saddr != @excluded_devs "
 			else
 				rule="ip daddr @$SEL_SET meta mark set $SEL_MARK"
+				dot_filter=""
 			fi ;;
-		*)  rule="ip daddr @$SEL_SET meta mark set $SEL_MARK" ;;
+		*)  rule="ip daddr @$SEL_SET meta mark set $SEL_MARK"
+		    dot_filter="" ;;
 	esac
 	echo "table inet vless {"
 	[ -n "$set_decl" ] && echo "$set_decl"
 	# Набор живёт до перезапуска службы: dnsmasq добавляет элементы без таймаута,
 	# поэтому старые адреса сами не исчезают — зато переподключение всегда чистит набор.
-	echo "  set $SEL_SET { type ipv4_addr; flags interval, timeout; auto-merge; }"
+	echo "  set $SEL_SET { type ipv4_addr; flags interval; auto-merge; }"
 	echo "  chain pre { type filter hook prerouting priority -150; policy accept;"
-	# Блокировка DoT (порт 853), чтобы смартфоны с «Частным DNS» автоматически откатывались
-	# на dnsmasq роутера, иначе их запросы идут мимо dnsmasq и не попадают в vpn4
-	echo "    tcp dport 853 reject with tcp reset"
-	echo "    udp dport 853 reject"
 	[ -n "$rule" ] && echo "    $rule"
 	echo "  }"
+	# Блокировка DoT (порт 853) в forward-цепочке (reject в prerouting не поддержан на старых ядрах),
+	# чтобы смартфоны с «Частным DNS» автоматически откатывались на dnsmasq роутера.
+	if [ "$dot_filter" != "return" ]; then
+		echo "  chain dot_fwd { type filter hook forward priority -10; policy accept;"
+		echo "    ${dot_filter}tcp dport 853 reject with tcp reset"
+		echo "    ${dot_filter}udp dport 853 reject"
+		echo "  }"
+	fi
 	echo "}"
 }
 
@@ -73,7 +92,13 @@ selective_up() {
 		return 1
 	fi
 	lines="$(selective_lists)"
-	printf '%s\n' "$lines" | awk -v s="$SEL_SET" '$1=="D"{print "nftset=/" $2 "/4#inet#vless#" s}' > "$RUN/nftset.conf"
+	if [ "$(cfg dns_mode vpn)" = "vpn" ]; then
+		printf '%s\n' "$lines" | awk -v s="$SEL_SET" '$1=="D"{print "nftset=/" $2 "/4#inet#vless#" s}' > "$RUN/nftset.conf"
+	else
+		# При системном DNS выбранные домены всё равно резолвим через sing-box (dns-remote),
+		# чтобы провайдерская подмена DNS не портила набор vpn4.
+		printf '%s\n' "$lines" | awk -v s="$SEL_SET" -v dns="$DNS_LISTEN" '$1=="D"{print "server=/" $2 "/" dns "\nnftset=/" $2 "/4#inet#vless#" s}' > "$RUN/nftset.conf"
+	fi
 	selective_nft_conf > "$RUN/nft.conf"
 	if ! nft -f "$RUN/nft.conf" 2>"$RUN/nft.err"; then
 		logger -t vless "nft: не удалось включить выборочный режим: $(head -c 200 "$RUN/nft.err" 2>/dev/null)" 2>/dev/null

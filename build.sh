@@ -26,7 +26,7 @@ sed 's/\r$//' install.sh > "$OUT/install.sh"
 
 # 1) универсальный установщик (opkg и apk)
 mkdir -p "$W/vless-vpn"
-cp -a root install.sh uninstall.sh INSTALL.bat "$W/vless-vpn/"
+cp -a root install.sh uninstall.sh INSTALL.bat VERSION "$W/vless-vpn/"
 cp -a "$HT" "$W/vless-vpn/htdocs"
 chmod 0755 "$W/vless-vpn/root/usr/bin/vless" "$W/vless-vpn/root/usr/bin/vless-discord" "$W/vless-vpn/root/usr/libexec/rpcd/vless" \
 	"$W/vless-vpn/root/etc/init.d/vless" "$W/vless-vpn/root/etc/init.d/vless-discord" "$W/vless-vpn/root/etc/uci-defaults/90-vless" \

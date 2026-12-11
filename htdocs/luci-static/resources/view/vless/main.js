@@ -444,6 +444,7 @@ var PRESETS = [
 	['discord', 'Discord', ''],
 	['meta', 'Meta', 'Instagram, Facebook, WhatsApp, Threads'],
 	['x', 'X (Twitter)', ''],
+	['tiktok', 'TikTok', 'TikTok, ByteDance и CDN'],
 	['ai', 'ИИ и нейросети', 'Antigravity, Gemini, ChatGPT, Claude, Perplexity, Grok'],
 	['adult', '18+', 'Сайты для взрослых']
 ];
@@ -1349,6 +1350,7 @@ return view.extend({
 		this.drawBanners();
 		this.drawDiscord();
 		this.foot.textContent = [this.S.singbox ? 'sing-box ' + this.S.singbox : '', this.S.tun ? 'TUN' : ''].filter(Boolean).join(' · ');
+		this.refreshAiSelectOptions();
 		if (this.phase() === 'on' && !this.check) this.doCheck();
 		if (this.phase() === 'on' && !this.pinged && this.servers().length) this.doPing();
 	},
@@ -1366,6 +1368,31 @@ return view.extend({
 		if (this.loadFailed)
 			add('bad', 'Нет связи с роутером', 'Не удалось получить состояние VPN. Проверьте, что служба rpcd запущена, и обновите страницу (Ctrl+F5).',
 				E('button', { type: 'button', 'class': 'hv-btn ghost sm', click: function () { self.refreshAll(); } }, 'Повторить'));
+		if (S.singbox === false || S.singbox === null || S.singbox === '')
+			add('bad', 'Ядро sing-box не найдено', 'Для работы VPN требуется sing-box. Вы можете скачать его автоматически.',
+				E('button', {
+					type: 'button',
+					'class': 'hv-btn primary sm',
+					click: function (ev) {
+						var btn = ev.target;
+						btn.disabled = true;
+						btn.textContent = 'Загрузка...';
+						rFetchCore(false).then(function (res) {
+							if (res && res.ok) {
+								self.toast('Ядро sing-box успешно установлено!');
+								self.refreshAll();
+							} else {
+								self.toast((res && res.error) || 'Не удалось скачать sing-box', true);
+								btn.disabled = false;
+								btn.textContent = 'Скачать ядро';
+							}
+						}).catch(function () {
+							self.toast('Ошибка вызова fetch-core', true);
+							btn.disabled = false;
+							btn.textContent = 'Скачать ядро';
+						});
+					}
+				}, 'Скачать ядро sing-box'));
 		if (S.tun === false)
 			add('bad', 'Модуль TUN не найден', 'Установите пакет kmod-tun и перезагрузите роутер.');
 		var dc = S.discord;
@@ -1391,7 +1418,7 @@ return view.extend({
 
 	drawDevices: function () {
 		if (!this.devBox) return;
-		var box = this.devBox, chosen = this.chosenDevices, seen = {};
+		var self = this, box = this.devBox, chosen = this.chosenDevices, seen = {};
 		box.innerHTML = '';
 		var line = function (ip, title, on) {
 			var cb = E('input', { type: 'checkbox' });
@@ -1400,6 +1427,7 @@ return view.extend({
 				var i = chosen.indexOf(ip);
 				if (cb.checked && i < 0) chosen.push(ip);
 				if (!cb.checked && i >= 0) chosen.splice(i, 1);
+				self.markDirty();
 			});
 			box.appendChild(E('label', { 'class': 'hv-dev' }, [cb, E('div', { title: title }, title), E('span', {}, ip)]));
 		};
@@ -1461,7 +1489,14 @@ return view.extend({
 			var el = E('textarea', { 'class': 'hv-ta', spellcheck: 'false', placeholder: ph });
 			el.value = (list || []).join('\n');
 			el.addEventListener('input', function () { el.classList.remove('bad'); });
-			F[key] = { get: function () { return el.value.split(/[\s,;]+/).filter(Boolean); }, el: el };
+			F[key] = { get: function () {
+				return el.value.split(/[\s,;]+/).filter(Boolean).map(function (item) {
+					if (/^https?:\/\//i.test(item)) {
+						item = item.replace(/^https?:\/\//i, '').split('/')[0].replace(/:\d+$/, '');
+					}
+					return item.replace(/\.+$/, '');
+				}).filter(Boolean);
+			}, el: el };
 			return el;
 		};
 
@@ -1491,6 +1526,7 @@ return view.extend({
 				if (cb.checked && i < 0) self.chosenPresets.push(p[0]);
 				if (!cb.checked && i >= 0) self.chosenPresets.splice(i, 1);
 				chip.className = 'hv-chip' + (cb.checked ? ' on' : '');
+				self.markDirty();
 			});
 			chipBox.appendChild(chip);
 		});
@@ -1508,9 +1544,11 @@ return view.extend({
 			if (ev.key !== 'Enter') return;
 			ev.preventDefault();
 			var v = devManual.value.trim();
-			if (/^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(v) && self.chosenDevices.indexOf(v) < 0) {
+			var m = v.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/);
+			var okIp = m && +m[1] <= 255 && +m[2] <= 255 && +m[3] <= 255 && +m[4] <= 255 && (m[5] === undefined || +m[5] <= 32);
+			if (okIp && self.chosenDevices.indexOf(v) < 0) {
 				self.chosenDevices.push(v); devManual.value = ''; self.drawDevices(); self.markDirty();
-			} else self.toast('Введите IP-адрес, например 192.168.1.50', true);
+			} else self.toast('Введите корректный IPv4 или CIDR, например 192.168.1.50', true);
 		});
 		F.mode = seg([['all', 'Все'], ['include', 'Только выбранные'], ['exclude', 'Все, кроме выбранных']], s.mode || 'all', function (v, user) {
 			devWrap.style.display = v === 'all' ? 'none' : '';
@@ -1519,11 +1557,11 @@ return view.extend({
 
 		/* — DNS — */
 		var dnsPresetItems = [
-			['1.1.1.1', 'Cloudflare (1.1.1.1)'],
-			['8.8.8.8', 'Google (8.8.8.8)'],
-			['9.9.9.9', 'Quad9 (9.9.9.9)'],
+			['1.1.1.1', 'Cloudflare DoH (1.1.1.1)'],
+			['8.8.8.8', 'Google DoH (8.8.8.8)'],
+			['9.9.9.9', 'Quad9 DoH (9.9.9.9)'],
 			['tls://1.1.1.1', 'Cloudflare DoT (tls://1.1.1.1)'],
-			['https://cloudflare-dns.com/dns-query', 'Cloudflare DoH (https://...)'],
+			['https://cloudflare-dns.com/dns-query', 'Cloudflare DoH (cloudflare-dns.com)'],
 			['custom', 'Свой адрес…']
 		];
 		var dnsPresetKeys = ['1.1.1.1', '8.8.8.8', '9.9.9.9', 'tls://1.1.1.1', 'https://cloudflare-dns.com/dns-query'];
@@ -1651,6 +1689,43 @@ return view.extend({
 
 					addRow('Статус VPN на роутере:', res.vpn_running ? 'Подключён' : 'Выключен (показан расчётный маршрут)');
 
+					if (res.deep) {
+						var d = res.deep;
+						if (d.exit_ip) {
+							var geoText = (d.exit_country || d.exit_code || 'Сервер') + ' (IP: ' + d.exit_ip + ')';
+							if (d.is_not_ru === true) {
+								addRow('Геолокация выхода:', E('span', { style: 'color:var(--ok);font-weight:600;' }, geoText + ' · подтверждено: НЕ РФ'));
+							} else if (d.is_not_ru === false) {
+								addRow('Геолокация выхода:', E('span', { style: 'color:var(--bad);font-weight:700;' }, geoText + ' — ВНИМАНИЕ: ОПРЕДЕЛЯЕТСЯ КАК РФ!'));
+							} else {
+								addRow('Геолокация выхода:', E('span', { style: 'color:var(--tx2);font-weight:550;' }, geoText + ' (регион не определён)'));
+							}
+						}
+
+						if (d.http_code > 0) {
+							var latStr = d.latency_ms > 0 ? ' (' + d.latency_ms + ' мс)' : '';
+							var codeOk = (d.http_code >= 200 && d.http_code < 400) || d.http_code === 401 || d.http_code === 404;
+							var hColor = codeOk ? 'var(--ok)' : 'var(--warn)';
+							addRow('Реальный ответ сервиса:', E('span', { style: 'color:' + hColor + ';font-weight:600;' }, 'HTTP ' + d.http_code + latStr + ' · Рукопожатие успешно'));
+						}
+
+						if (d.gemini_loc) {
+							if (d.gemini_ok) {
+								addRow('Google Gemini:', E('span', { style: 'color:var(--ok);font-weight:600;' }, 'Доступен (Google видит регион: ' + d.gemini_loc.toUpperCase() + ' — гео-блок отсутствует)'));
+							} else {
+								addRow('Google Gemini:', E('span', { style: 'color:var(--bad);font-weight:700;' }, 'Заблокирован (Google видит регион: RU)'));
+							}
+						}
+
+						if (d.antigravity_code > 0) {
+							if (d.antigravity_ok) {
+								addRow('Antigravity / Cloud Code:', E('span', { style: 'color:var(--ok);font-weight:600;' }, 'Доступен (Google Frontend ESF отвечает, код ' + d.antigravity_code + ')'));
+							} else {
+								addRow('Antigravity / Cloud Code:', E('span', { style: 'color:var(--bad);font-weight:700;' }, 'Ошибка доступа (код ' + d.antigravity_code + ')'));
+							}
+						}
+					}
+
 					routeTestResult.appendChild(header);
 					routeTestResult.appendChild(infoList);
 				}).catch(function (err) {
@@ -1666,11 +1741,13 @@ return view.extend({
 
 		var quickChips = E('div', { 'class': 'hv-chips', style: 'margin-top:8px;' });
 		var quickSamples = [
+			['Gemini', 'gemini.google.com'],
+			['Antigravity', 'daily-cloudcode-pa.googleapis.com'],
 			['ChatGPT', 'api.openai.com'],
 			['Claude', 'claude.ai'],
-			['Gemini', 'generativelanguage.googleapis.com'],
 			['Discord', 'discord.com'],
 			['YouTube', 'googlevideo.com'],
+			['TikTok', 'tiktok.com'],
 			['Яндекс (РФ)', 'yandex.ru']
 		];
 		quickSamples.forEach(function (pair) {
@@ -1796,7 +1873,10 @@ return view.extend({
 			this.paneSet.removeEventListener('input', this._dirtyBind);
 			this.paneSet.removeEventListener('change', this._dirtyBind);
 		}
-		this._dirtyBind = function () { self.markDirty(); };
+		this._dirtyBind = function (ev) {
+			if (ev && ev.target && (routeInspectorSection.contains(ev.target) || ev.target === backupFileInput)) return;
+			self.markDirty();
+		};
 		this.paneSet.addEventListener('input', this._dirtyBind);
 		this.paneSet.addEventListener('change', this._dirtyBind);
 		this.drawDevices();
@@ -1812,13 +1892,14 @@ return view.extend({
 		var custom = F.dns_sel.get() === 'custom';
 		var dns = custom ? F.dns_custom.get() : F.dns_sel.get();
 		var isIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(dns) && !dns.split('.').some(function (n) { return +n > 255; });
-		var isProto = /^(tls:\/\/|https:\/\/|udp:\/\/)/.test(dns);
-		var isIpv6 = dns && dns.indexOf(':') >= 0 && /^[a-fA-F0-9:]+$/.test(dns);
-		if (!dns || (!isIp && !isProto && !isIpv6))
-			return fail(custom ? F.dns_custom : F.dns_sel, 'Удалённый DNS: укажите IP-адрес, tls://... или https://...');
+		var isProto = /^(tls:\/\/|https:\/\/|udp:\/\/)\S+$/.test(dns);
+		if (!dns || (!isIp && !isProto))
+			return fail(custom ? F.dns_custom : F.dns_sel, 'Удалённый DNS: укажите IPv4-адрес, tls://..., https://... или udp://...');
 		var customDir = F.direct_dns_sel.get() === 'custom';
 		var dirDns = customDir ? F.direct_dns_custom.get() : F.direct_dns_sel.get();
-		if (!dirDns || !/^(tls:\/\/|https:\/\/|udp:\/\/|\d{1,3}(\.\d{1,3}){3})/.test(dirDns))
+		var isDirIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(dirDns) && !dirDns.split('.').some(function (n) { return +n > 255; });
+		var isDirProto = /^(tls:\/\/|https:\/\/|udp:\/\/)\S+$/.test(dirDns);
+		if (!dirDns || (!isDirIp && !isDirProto))
 			return fail(customDir ? F.direct_dns_custom : F.direct_dns_sel, 'Прямой DNS: укажите IP, tls://... или https://...');
 		var mtu = parseInt(F.mtu.get(), 10);
 		if (!(mtu >= 1000 && mtu <= 9000)) return fail(F.mtu, 'MTU должен быть от 1000 до 9000');
@@ -1833,7 +1914,8 @@ return view.extend({
 		if (mode !== 'all' && !this.chosenDevices.length) { this.toast('Выберите хотя бы одно устройство или оставьте «Все»', true); return; }
 
 		var route = F.route.get(), proxyList = F.proxy_domains.get();
-		if (route === 'selected' && !this.chosenPresets.length && !proxyList.length) { this.toast('Отметьте хотя бы один сервис или добавьте свой сайт', true); return; }
+		var aiSelVal = F.ai_selected ? F.ai_selected.get() : ((this.S.settings || {}).ai_selected || 'same');
+		if (route === 'selected' && !this.chosenPresets.length && !proxyList.length && aiSelVal === 'same') { this.toast('Отметьте хотя бы один сервис или добавьте свой сайт', true); return; }
 
 		var settings = {
 			scope: route === 'selected' ? 'selected' : 'all',
@@ -1869,18 +1951,38 @@ return view.extend({
 		withRetry(function () { return rSet(settings); }).then(function (r) {
 			if (!r || !r.ok) { btn.disabled = false; self.toast((r && r.error) || 'Не удалось сохранить', true); return; }
 			var running = self.S.status && (self.S.status.running || self.S.status.connected);
-			Object.assign(self.S.settings, settings);
+			var hasIgnored = r.ignored && r.ignored.length;
+			if (!hasIgnored) Object.assign(self.S.settings, settings);
 			self._dirty = false;
 			self.updateSaveBar();
 			self.updateAiServer();
-			if (r.ignored && r.ignored.length) {
+			if (hasIgnored) {
 				self.toast('Сохранено, но часть значений отклонена: ' + r.ignored.slice(0, 4).join(', '), 'warn');
+				rState().then(function (st) {
+					if (st) { self.S = st; self.buildSettings(); self.afterState(); }
+				}).catch(function () {});
 			} else self.toast(running ? 'Сохранено — перезапускаю VPN…' : 'Сохранено');
 			if (running) self.connect();
-			self.refreshAll();
+			else if (!hasIgnored) self.refreshAll();
 			/* модуль Discord применяет настройки в фоне (может скачивать файлы) — следим за ходом */
 			if (settings.discord_mode !== prevDiscord) self.startDiscordPoll();
 		}).catch(function () { btn.disabled = false; self.toast('Не удалось сохранить: роутер не ответил', true); });
+	},
+
+	refreshAiSelectOptions: function () {
+		if (!this.F || !this.F.ai_selected || !this.F.ai_selected.el) return;
+		var selEl = this.F.ai_selected.el;
+		var curVal = this._dirty ? selEl.value : ((this.S.settings || {}).ai_selected || 'same');
+		selEl.innerHTML = '';
+		selEl.appendChild(E('option', { value: 'same' }, 'Тот же, что основной'));
+		selEl.appendChild(E('option', { value: 'auto' }, 'Авто (быстрейший)'));
+		(this.servers() || []).forEach(function (srv) {
+			if (!srv.supported) return;
+			var f = flagInfo(srv.name);
+			selEl.appendChild(E('option', { value: srv.id }, (f.code ? f.code.toUpperCase() + ' ' : '') + f.name));
+		});
+		selEl.value = curVal;
+		if (selEl.value !== curVal) selEl.value = 'same';
 	},
 
 	/* ───── Discord (zapret) ───── */
@@ -2017,8 +2119,9 @@ return view.extend({
 					return;
 				}
 				self.toast('Настройки успешно восстановлены!');
-				self.refreshAll();
-				self.buildSettings();
+				rState().then(function (st) {
+					if (st) { self.S = st; self.buildSettings(); self.afterState(); }
+				}).catch(function () { self.refreshAll(); });
 			}).catch(function () {
 				self.toast('Роутер не ответил при импорте резервной копии', true);
 			});

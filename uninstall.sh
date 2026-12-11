@@ -29,30 +29,42 @@ if [ -f /etc/crontabs/root ]; then
 fi
 
 say "Удаляю файлы"
-rm -f /usr/bin/vless /usr/bin/vless-discord /etc/init.d/vless /etc/init.d/vless-discord /usr/libexec/rpcd/vless /etc/config/vless \
+rm -f /usr/bin/vless /usr/bin/vless-discord /etc/init.d/vless /etc/init.d/vless-discord /usr/libexec/rpcd/vless \
       /usr/share/rpcd/acl.d/luci-vless-selective.json /usr/share/luci/menu.d/luci-vless-selective.json \
       /usr/share/nftables.d/chain-pre/input/20-vless.nft /usr/share/nftables.d/chain-pre/forward/20-vless.nft \
       /etc/uci-defaults/90-vless
+
+# Остатки DNS-настройки: без них dnsmasq продолжил бы спрашивать несуществующий 127.0.0.77.
+stale=0
+if [ -f /var/run/vless/filter_aaaa.prev ]; then
+	prev_fa="$(cat /var/run/vless/filter_aaaa.prev 2>/dev/null || echo 0)"
+	if [ "$prev_fa" = "0" ] || [ -z "$prev_fa" ]; then
+		uci -q delete dhcp.@dnsmasq[0].filter_aaaa
+	else
+		uci -q set "dhcp.@dnsmasq[0].filter_aaaa=$prev_fa"
+	fi
+	uci -q commit dhcp
+	rm -f /var/run/vless/filter_aaaa.prev
+	stale=1
+fi
+for d in /tmp/dnsmasq*.d; do
+	[ -f "$d/vless.conf" ] && { rm -f "$d/vless.conf"; stale=1; }
+done
+
 rm -rf /usr/share/vless /www/luci-static/resources/view/vless /var/run/vless /etc/vless-discord
 
 if [ "$PURGE" = "--purge" ]; then
 	# Здесь лежат UUID, пароли и токены подписок. Без --purge они остаются.
-	# Не удаляем, если это symlink/mount — удалим только содержимое
+	rm -f /etc/config/vless
 	if [ -L /etc/vless ] || mountpoint -q /etc/vless 2>/dev/null; then
 		find /etc/vless/ -mindepth 1 -delete 2>/dev/null || true
 	else
 		rm -rf /etc/vless
 	fi
-	say "База серверов и подписок удалена (/etc/vless)."
+	say "База серверов, подписок и конфигурация удалены (/etc/vless, /etc/config/vless)."
 else
-	say "Серверы и подписки сохранены в /etc/vless (удалить: sh uninstall.sh --purge)."
+	say "Серверы, подписки и настройки сохранены в /etc/vless и /etc/config/vless (удалить: sh uninstall.sh --purge)."
 fi
-
-# Остатки DNS-настройки: без них dnsmasq продолжил бы спрашивать несуществующий 127.0.0.77.
-stale=0
-for d in /tmp/dnsmasq*.d; do
-	[ -f "$d/vless.conf" ] && { rm -f "$d/vless.conf"; stale=1; }
-done
 [ "$stale" = 1 ] && /etc/init.d/dnsmasq restart >/dev/null 2>&1
 /etc/init.d/rpcd restart >/dev/null 2>&1
 /etc/init.d/firewall reload >/dev/null 2>&1

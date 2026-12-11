@@ -25,7 +25,7 @@ It runs [sing-box](https://github.com/SagerNet/sing-box) in TUN mode and routes 
 - **Backup & Restore.** Export and import all settings, subscriptions and servers as a single JSON file directly from the web interface or CLI (`vless export` / `vless import`).
 - **Official sing-box core download.** Automatically detects router CPU architecture (`mipsle`, `aarch64`, `arm`, `x86_64`, etc.) and downloads the official sing-box binary if not available in opkg or outdated (`vless fetch-core`).
 - **Formats.** `vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`, and subscriptions over `https://…` (plain, base64, Xray JSON). Reality, TLS, WebSocket, gRPC, HTTPUpgrade, h2.
-- **Routing presets.** Everything, "everything except Russian sites", or "selected services only": Telegram, YouTube, Discord, Meta, X, AI services, 18+ — plus your own sites.
+- **Routing presets.** Everything, "everything except Russian sites", or "selected services only": Telegram, YouTube, Discord, Meta, X, TikTok, AI services, 18+ — plus your own sites.
 - **Dedicated AI routing.** Route AI services (ChatGPT, Claude, Gemini, Antigravity, etc.) through a specific country or server independently from your main VPN.
 - **Route inspection tool.** In-app route test tool to verify whether any domain or IP routes directly, through the main VPN, or through the AI proxy, with live latency measurement.
 - **Subscription info.** Remaining traffic and expiry date, automatic subscription refresh.
@@ -34,6 +34,12 @@ It runs [sing-box](https://github.com/SagerNet/sing-box) in TUN mode and routes 
 - **Your own VPN on phones and PCs keeps working.** Traffic from LAN devices to your subscription's servers bypasses the router's tunnel (setting "VPN servers bypass the tunnel").
 - **Light and dark themes**, usable from a phone.
 - **A tidy neighbour.** Its own sing-box instance; `/etc/sing-box` is never touched.
+
+## Good to know
+
+- The app runs as root on the router and stores keys and subscription tokens. Install only from the official release and verify checksums.
+- The Discord bypass (`vless-discord`) downloads third-party components (`nfqws` from zapret and Flowseal strategies) and runs them as root. Downloads are verified against the sha256 from the GitHub API, but those projects remain trusted code. The module is optional.
+- Use a VPN in accordance with the laws of your country and your ISP terms; you are responsible for how you use it. Provided "as is" (see [LICENSE](LICENSE)).
 
 ## Installation
 

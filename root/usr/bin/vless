@@ -26,7 +26,7 @@ chmod 700 "$DIR" "$RUN" 2>/dev/null   # здесь ключи и токены п
 [ -s "$HIDDEN" ] || echo '[]' > "$HIDDEN"
 chmod 600 "$SERVERS" "$SOURCES" "$HIDDEN" 2>/dev/null
 
-PRESET_KEYS="telegram youtube discord meta x ai adult"
+PRESET_KEYS="telegram youtube discord meta x ai adult tiktok"
 
 # Подписки скачиваются «как Happ на Android»: панели (Remnawave, Marzban и др.) по этим
 # заголовкам решают, какой формат отдать, и не подсовывают заглушку «клиент не поддерживается».

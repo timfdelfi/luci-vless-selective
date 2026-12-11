@@ -84,14 +84,32 @@ valid_route_target() {
 }
 
 valid_dns_server() {
-	local val="$1" host
+	local val="$1" hp host port
 	case "$val" in
 		tls://*|udp://*)
-			host="${val#*://}"; host="${host%%:*}"
+			hp="${val#*://}"
+			case "$hp" in
+				*:*)
+					host="${hp%%:*}"
+					port="${hp#*:}"
+					case "$port" in ''|*[!0-9]*|*:*) return 1 ;; esac
+					[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || return 1
+					;;
+				*) host="$hp" ;;
+			esac
 			valid_ip "$host" || valid_domain "$host" || return 1
 			;;
 		https://*)
-			host="${val#https://}"; host="${host%%/*}"; host="${host%%:*}"
+			hp="${val#https://}"; hp="${hp%%/*}"
+			case "$hp" in
+				*:*)
+					host="${hp%%:*}"
+					port="${hp#*:}"
+					case "$port" in ''|*[!0-9]*|*:*) return 1 ;; esac
+					[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || return 1
+					;;
+				*) host="$hp" ;;
+			esac
 			valid_ip "$host" || valid_domain "$host" || return 1
 			;;
 		*)
