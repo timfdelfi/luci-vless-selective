@@ -151,10 +151,11 @@ def parse_dns($val; $default_type; $default_srv):
              # режем QUIC только у тех, кто идёт через VPN; остальной трафик не трогаем
              (if $quic and ($sel_domains | length) > 0 then [{ network: "udp", port: 443, domain_suffix: $sel_domains, action: "reject" }] else [] end)
              + (if $quic and ($sel_cidrs | length) > 0 then [{ network: "udp", port: 443, ip_cidr: $sel_cidrs, action: "reject" }] else [] end)
+             + (if $quic then [{ inbound: ["tun-in"], network: "udp", port: 443, action: "reject" }] else [] end)
              + (if ($sel_domains | length) > 0 then [{ domain_suffix: $sel_domains, outbound: "proxy" }] else [] end)
              + (if ($sel_cidrs | length) > 0 then [{ ip_cidr: $sel_cidrs, outbound: "proxy" }] else [] end)
-             # Локальный mixed-in (127.0.0.1:2080) используется только самим роутером (vless check, fetch-core, резервная загрузка)
-             + [{ inbound: ["mixed-in"], outbound: "proxy" }]
+             # Всё, что уже попало в vless0 (в т. ч. голосовой UDP/SRTP без SNI) или локальный mixed-in, не должно утекать в direct
+             + [{ inbound: ["tun-in", "mixed-in"], outbound: "proxy" }]
            else
              (if ($s.bypass_ru == true) then [{ domain_suffix: ru_suffixes, outbound: "direct" }] else [] end)
            end)

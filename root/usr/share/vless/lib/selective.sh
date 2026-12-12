@@ -40,10 +40,13 @@ selective_lists() {
 
 # selective_nft_conf — правила nftables для режима «выбранные»
 selective_nft_conf() {
-	local csv="" d rule set_decl="" dot_filter=""
+	local csv="" d rule set_decl="" dot_filter="" discord_udp=""
 	for d in $(eff devices); do
 		valid_cidr "$d" && csv="${csv:+$csv, }$d"
 	done
+	if effective_settings | jq -e '(.zapret_udp != true) and ((.presets // []) | index("discord") != null)' >/dev/null 2>&1; then
+		discord_udp="udp dport { 19294-19344, 50000-50100 } meta mark set $SEL_MARK"
+	fi
 	case "$(eff mode)" in
 		include)
 			if [ -n "$csv" ]; then
@@ -72,6 +75,9 @@ selective_nft_conf() {
 	echo "  set $SEL_SET { type ipv4_addr; flags interval; auto-merge; }"
 	echo "  chain pre { type filter hook prerouting priority -150; policy accept;"
 	[ -n "$rule" ] && echo "    $rule"
+	if [ -n "$discord_udp" ] && [ "$dot_filter" != "return" ]; then
+		echo "    ${dot_filter}${discord_udp}"
+	fi
 	echo "  }"
 	# Блокировка DoT (порт 853) в forward-цепочке (reject в prerouting не поддержан на старых ядрах),
 	# чтобы смартфоны с «Частным DNS» автоматически откатывались на dnsmasq роутера.

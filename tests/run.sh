@@ -71,7 +71,7 @@ cj "DNS по умолчанию — прямой"                  '.dns.final==
 cj "YouTube и свой домен идут через прокси"     '.route.rules | any(.outbound=="proxy" and (.domain_suffix|index("googlevideo.com")) and (.domain_suffix|index("example.net")))'
 cj "Telegram и свой IP — по подсетям"           '.route.rules | any(.outbound=="proxy" and (.ip_cidr|index("149.154.160.0/20")) and (.ip_cidr|index("203.0.113.7")))'
 cj "DNS выбранных сайтов — через VPN"           '.dns.rules | any(.server=="dns-remote" and (.domain_suffix|index("t.me")))'
-cj "QUIC режется только у выбранных"            '[.route.rules[] | select(.action=="reject")] | length>0 and all(has("domain_suffix") or has("ip_cidr"))'
+cj "QUIC режется только у выбранных"            '[.route.rules[] | select(.action=="reject")] | length>0 and all(has("domain_suffix") or has("ip_cidr") or (.inbound==["tun-in"]))'
 cj "исключение пользователя раньше прокси-правил" '([.route.rules[]|.outbound=="direct" and has("domain_suffix")]|index(true)) < ([.route.rules[]|.outbound=="proxy" and has("domain_suffix")]|index(true))'
 cfg="$(build "{$B,\"scope\":\"selected\",\"presets\":[\"tiktok\"]}")"
 cj "TikTok домены идут через прокси"             '.route.rules | any(.outbound=="proxy" and (.domain_suffix|index("tiktok.com")))'
@@ -82,7 +82,8 @@ cj "AI пресет не включает общий googleapis.com" '([.route.r
 cj "AI пресет включает Antigravity домены"     '[.route.rules[] | (.domain_suffix // [])[]] | index("antigravity.google") and index("antigravity-pa.googleapis.com")'
 cfg="$(build "{$B,\"scope\":\"selected\",\"presets\":[\"nope\"]}")"
 cj "неизвестный пресет игнорируется"            '.route.final=="direct" and ([.route.rules[]|select(.outbound=="proxy" and (has("domain_suffix") or has("ip_cidr")))]|length)==0'
-cj "в выборочном режиме mixed-in (127.0.0.1:2080) идёт через proxy" '.route.rules | any(.inbound==["mixed-in"] and .outbound=="proxy")'
+cj "в выборочном режиме tun-in и mixed-in идут через proxy" '.route.rules | any(.inbound==["tun-in","mixed-in"] and .outbound=="proxy")'
+cj "в выборочном режиме QUIC в tun-in режется даже без SNI" '.route.rules | any(.inbound==["tun-in"] and .network=="udp" and .port==443 and .action=="reject")'
 # Пользователь пишет «*.example.org». nft-часть снимала «*.», а sing-box-конфиг
 # оставлял «*.example.org», и sing-box check падал — кнопка «Подключить» не работала.
 cfg="$(build "{$B,\"scope\":\"selected\",\"proxy_domains\":[\"*.foo.org\",\".dotprefix.org\",\"example.net\",\"UpperCase.ORG\"],\"direct_domains\":[\"*.direct.org\",\".dotdirect.org\"]}")"

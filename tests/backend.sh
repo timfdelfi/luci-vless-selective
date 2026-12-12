@@ -311,6 +311,12 @@ $H selective-nft | grep -q 'ip saddr { 192.168.1.50 }' && ok "nft: режим «
 printf '%s' '{"mode":"exclude","devices":["192.168.1.50","192.168.1.60"]}' | $H set >/dev/null
 $H selective-nft | grep -q 'set excluded_devs' && $H selective-nft | grep -q 'ip saddr != @excluded_devs' \
 	&& ok "nft: режим «все, кроме выбранных» использует валидный named set" || bad "nft: некорректный синтаксис exclude"
+printf '%s' '{"scope":"selected","presets":["discord"],"mode":"all","devices":[]}' | $H set >/dev/null
+$H selective-nft | grep -q 'udp dport { 19294-19344, 50000-50100 } meta mark set 0x64' \
+	&& ok "nft: голосовые порты Discord добавляются при пресете discord" || bad "nft: нет правила голосовых портов Discord"
+printf '%s' '{"scope":"selected","presets":["telegram"],"mode":"all","devices":[]}' | $H set >/dev/null
+$H selective-nft | grep -q '19294-19344' \
+	&& bad "nft: голосовые порты Discord попали без пресета discord" || ok "nft: без пресета discord голосовые порты не трогаются"
 printf '%s' '{"scope":"all","mode":"all","devices":[]}' | $H set >/dev/null
 $H state | jq -e '.settings.bypass_ru==true or .settings.bypass_ru==false' >/dev/null && ok "состояние: поле bypass_ru есть" || bad "состояние: bypass_ru"
 

@@ -16,7 +16,7 @@ settings_json() {
 		--arg mode "$(cfg mode all)" \
 		--arg dns_mode "$(cfg dns_mode vpn)" \
 		--arg remote_dns "$(cfg remote_dns 1.1.1.1)" \
-		--arg direct_dns "$(cfg direct_dns 'tls://77.88.8.8')" \
+		--arg direct_dns "$(cfg direct_dns '77.88.8.8')" \
 		--arg bootstrap_dns "$(cfg bootstrap_dns 77.88.8.8)" \
 		--arg kill_switch "$(cfg kill_switch 0)" \
 		--arg block_quic "$(cfg block_quic 1)" \

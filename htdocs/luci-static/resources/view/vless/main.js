@@ -1574,12 +1574,12 @@ return view.extend({
 		dnsSel.addEventListener('change', syncDns); syncDns();
 
 		var dirDnsPresets = [
+			['77.88.8.8', 'Яндекс UDP (77.88.8.8:53)'],
 			['tls://77.88.8.8', 'Яндекс DoT (tls://77.88.8.8)'],
 			['https://dns.adguard-dns.com/dns-query', 'AdGuard DoH (https://...)'],
-			['tls://1.1.1.1', 'Cloudflare DoT (tls://1.1.1.1)'],
-			['77.88.8.8', 'Яндекс UDP (77.88.8.8:53)']
+			['tls://1.1.1.1', 'Cloudflare DoT (tls://1.1.1.1)']
 		];
-		var dirDnsCur = s.direct_dns || 'tls://77.88.8.8';
+		var dirDnsCur = s.direct_dns || '77.88.8.8';
 		var dirDnsKnown = dirDnsPresets.some(function (p) { return p[0] === dirDnsCur; });
 		var dirDnsItems = dirDnsPresets.slice();
 		dirDnsItems.push(['custom', 'Свой адрес…']);
