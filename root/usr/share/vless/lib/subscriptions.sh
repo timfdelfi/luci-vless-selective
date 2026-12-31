@@ -177,7 +177,7 @@ add_sub() { # add_sub URL
 
 	title="$(hdr "$hf" profile-title)"
 	case "$title" in base64:*) title="$(printf '%s' "${title#base64:}" | b64dec)" ;; esac
-	[ -n "$title" ] || title="$(printf '%s' "$url" | sed -E 's#^https?://([^/:]+).*#\1#')"
+	[ -n "$title" ] || title="$(printf '%s' "$url" | sed -E 's|^https?://||; s|[/?#].*||; s|^.*@||; s|:[0-9]+$||')"
 	info="$(hdr "$hf" subscription-userinfo)"
 	now="$(date +%s)"
 

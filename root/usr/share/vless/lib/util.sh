@@ -27,7 +27,7 @@ sb_version() { sing-box version 2>/dev/null | head -n1 | awk '{print $3}'; }
 api() {
 	# api METHOD PATH [BODY]
 	# Секрет идёт в curl через stdin (-K -), а не через argv: иначе он виден в /proc/*/cmdline.
-	local sec; sec="$(cat "$RUN/secret" 2>/dev/null)"
+	local sec; sec="$(jq -er '.experimental.clash_api.secret // empty' "$CONFIG" 2>/dev/null)"
 	if [ -n "$3" ]; then
 		printf 'header = "Authorization: Bearer %s"\n' "$sec" | curl -s -m "${T:-4}" -K - -X "$1" -H 'Content-Type: application/json' -d "$3" "http://127.0.0.1:$API_PORT$2"
 	else

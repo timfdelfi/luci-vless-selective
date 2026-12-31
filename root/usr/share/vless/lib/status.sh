@@ -2,6 +2,17 @@
 # vless / status.sh — state/status/devices/logs и selftest.
 # Подключается из /usr/bin/vless (общие переменные и функции живут там и в других модулях); отдельно не запускается.
 
+# Список соединений до счётчиков может занимать несколько мегабайт.
+traffic_totals() {
+	jq -ner --stream '
+		reduce inputs as $i ({};
+			if ($i|length)==2 and ($i[0]==["uploadTotal"] or $i[0]==["downloadTotal"])
+			then .[$i[0][0]]=$i[1] else . end)
+		| [.uploadTotal,.downloadTotal]
+		| select(all(.[]; type=="number" and .>=0 and .==floor))
+		| map(tostring) | join(" ")' 2>/dev/null
+}
+
 cmd_status() {
 	local running=false ready=false active="" up=0 down=0 speed_up=0 speed_down=0 since=0 err="" now
 	is_running && running=true
@@ -12,10 +23,12 @@ cmd_status() {
 		now_act="$(api GET /proxies/proxy | jq -r '.now // empty' 2>/dev/null)"
 		[ "$now_act" = "auto" ] && now_act="$(api GET /proxies/auto | jq -r '.now // empty' 2>/dev/null)"
 		active="${now_act#s-}"
-		local conn_head
-		conn_head="$(api GET /connections | head -c 2048 2>/dev/null)"
-		up="$(printf '%s' "$conn_head" | sed -n 's/.*"uploadTotal"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1 | tr -cd '0-9')"
-		down="$(printf '%s' "$conn_head" | sed -n 's/.*"downloadTotal"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1 | tr -cd '0-9')"
+		local totals
+		totals="$(api GET /connections | traffic_totals)" || totals=""
+		if [ -n "$totals" ]; then
+			up="${totals% *}"
+			down="${totals#* }"
+		fi
 		since="$(tr -cd '0-9' < "$RUN/up_since" 2>/dev/null)"
 		if [ -s "$RUN/traffic.prev" ]; then
 			local prev_t prev_u prev_d dt
@@ -26,7 +39,7 @@ cmd_status() {
 				speed_down=$(( (${down:-0} - ${prev_d:-0}) / dt ))
 			fi
 		fi
-		echo "$now ${up:-0} ${down:-0}" > "$RUN/traffic.prev"
+		[ -z "$totals" ] || echo "$now $up $down" > "$RUN/traffic.prev"
 	else
 		rm -f "$RUN/traffic.prev"
 	fi
@@ -60,7 +73,7 @@ cmd_state() {
 	local srv src
 	srv="$(jq -c 'map(del(.outbound))' "$SERVERS" 2>/dev/null)"; [ -n "$srv" ] || srv='[]'
 	src="$(jq -c 'map(if .url then .url = ((.url | split("://")) as $p
-		| if ($p|length) > 1 then ($p[0] + "://" + ($p[1] | split("/")[0])) else "<скрыто>" end)
+		| if ($p|length) > 1 then ($p[0] + "://" + ($p[1] | split("/")[0] | split("?")[0] | split("#")[0] | split("@")[-1])) else "<скрыто>" end)
 		else . end)' "$SOURCES" 2>/dev/null)"; [ -n "$src" ] || src='[]'
 	jq -n -c \
 		--argjson servers "$srv" \

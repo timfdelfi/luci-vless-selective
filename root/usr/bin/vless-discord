@@ -182,7 +182,8 @@ build_strategies() {
 	done
 	count="$(wc -l < "$raw")"
 	[ "${count:-0}" -gt 0 ] || { rm -f "$raw"; return 1; }
-	sort -t'|' -k1,1n "$raw" | cut -d'|' -f2- > "$STRATS_GEN.tmp" && chmod 644 "$STRATS_GEN.tmp" && mv "$STRATS_GEN.tmp" "$STRATS_GEN"
+	# BusyBox не во всех сборках понимает числовой суффикс -k1,1n.
+	sort -n "$raw" | cut -d'|' -f2- > "$STRATS_GEN.tmp" && chmod 644 "$STRATS_GEN.tmp" && mv "$STRATS_GEN.tmp" "$STRATS_GEN"
 	rm -f "$raw"
 	echo "$count"
 }

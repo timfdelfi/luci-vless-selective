@@ -42,10 +42,10 @@ cmd_prepare() {
 	fi
 	[ -c /dev/net/tun ] || { modprobe tun 2>/dev/null; sleep 1; }
 	[ -c /dev/net/tun ] || { set_error "Нет устройства /dev/net/tun. Установите: opkg install kmod-tun"; return 1; }
-	[ -r /proc/sys/kernel/random/uuid ] && secret="$(cat /proc/sys/kernel/random/uuid 2>/dev/null)" || secret="$( ( date +%s%N 2>/dev/null || date +%s ) | md5sum | cut -c1-32)"
-	printf '%s' "$secret" > "$RUN/secret"; chmod 600 "$RUN/secret"
-	if ! out="$(jq -n -L "$LIB" -f "$LIB/build.jq" --slurpfile servers "$SERVERS" --argjson s "$(effective_settings)" \
-			--arg secret "$secret" --arg selected "$(cfg selected auto)" --arg logfile "$RUN/sing-box.log" 2>&1 > "$CONFIG.tmp")"; then
+	secret="$(cat /proc/sys/kernel/random/uuid 2>/dev/null)"
+	[ -n "$secret" ] || { set_error "Не удалось создать секрет API"; return 1; }
+	if ! out="$(printf '%s' "$secret" | jq -n -L "$LIB" -f "$LIB/build.jq" --slurpfile servers "$SERVERS" --argjson s "$(effective_settings)" \
+			--rawfile secret /dev/stdin --arg selected "$(cfg selected auto)" --arg logfile "$RUN/sing-box.log" 2>&1 > "$CONFIG.tmp")"; then
 		set_error "$(echo "$out" | head -n3 | tr '\n' ' ')"; rm -f "$CONFIG.tmp"; return 1
 	fi
 	# Сначала проверяем временный файл и только потом заменяем рабочий: иначе
@@ -53,7 +53,10 @@ cmd_prepare() {
 	if ! out="$(sing-box check -c "$CONFIG.tmp" 2>&1)"; then
 		set_error "Конфиг не прошёл проверку: $(echo "$out" | head -n3 | tr '\n' ' ')"; rm -f "$CONFIG.tmp"; return 1
 	fi
-	mv "$CONFIG.tmp" "$CONFIG"; chmod 600 "$CONFIG"
+	chmod 600 "$CONFIG.tmp" && mv "$CONFIG.tmp" "$CONFIG" || {
+		set_error "Не удалось сохранить конфигурацию"; rm -f "$CONFIG.tmp"; return 1
+	}
+	rm -f "$RUN/secret"
 	: > "$RUN/sing-box.log"
 	rm -f "$RUN/up_since" "$RUN/ip.json"
 	if cfgb bypass_vpn 1; then resolve_vpn_targets; else rm -f "$RUN/vpn_targets"; fi
@@ -109,7 +112,8 @@ rotate_log() { # если лог больше 2 МБ — обрезаем, ос�
 	local size
 	size="$(wc -c < "$f" 2>/dev/null || echo 0)"
 	[ "$size" -gt 2097152 ] 2>/dev/null || return 0
-	tail -n 200 "$f" > "$f.tmp" 2>/dev/null && mv "$f.tmp" "$f"
+	tail -n 200 "$f" > "$f.tmp" 2>/dev/null && cat "$f.tmp" > "$f"
+	rm -f "$f.tmp"
 }
 
 cmd_run() {

@@ -50,7 +50,9 @@ def parse_dns($val; $default_type; $default_srv):
       ($v | ltrimstr("udp://")) as $raw
       | ($raw | split(":")[0]) as $host
       | ($raw | split(":")[1]) as $port
-      | { type: "udp", server: $host } + (if ($port != null and ($port | isdigits)) then { server_port: ($port | tonumber) } else {} end)
+      | { type: "udp", server: $host }
+        + (if ($host | is_domainlike) then { domain_resolver: "dns-bootstrap" } else {} end)
+        + (if ($port != null and ($port | isdigits)) then { server_port: ($port | tonumber) } else {} end)
     else
       { type: $default_type, server: $v }
         + (if $default_type == "https" then { path: "/dns-query" } else {} end)

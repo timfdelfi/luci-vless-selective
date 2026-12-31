@@ -28,6 +28,12 @@ RP="vless-rpcd"
 j() { printf '%s' "$1" | jq -e "$2" >/dev/null 2>&1; }
 t() { j "$2" "$3" && ok "$1" || { bad "$1"; printf '       получено: %s\n' "$(printf '%s' "$2" | cut -c1-300)"; }; }
 
+echo "== отображение адреса подписки"
+mkdir -p "$VLESS_DIR"
+echo '[{"id":"cafebabe","kind":"sub","url":"https://user:pass@sub.example.org:8443?key=sample#fragment"}]' > "$VLESS_DIR/sources.json"
+t "state: оставлены только схема, хост и порт" "$($H state)" '.sources[0].url=="https://sub.example.org:8443"'
+echo '[]' > "$VLESS_DIR/sources.json"
+
 echo "== добавление и состояние"
 r="$($H add "$(cat tests/links.txt)")"
 t "add: 7 серверов из текста со ссылками" "$r" '.ok==true and .added==7'
@@ -242,7 +248,7 @@ r="$($H status)"
 printf '%s' "$r" | jq -e '.error=="" and .phase=="off"' >/dev/null 2>&1 \
 	&& ok "статус после отключения без ошибки" || bad "после отключения ошибка: $r"
 r="$($H logs)"
-printf '%s' "$r" | jq -e '.log | test("предыдущий запуск")' >/dev/null 2>&1 \
+printf '%s' "$r" | jq -e '.log | contains("предыдущий запуск")' >/dev/null 2>&1 \
 	&& ok "журнал показывает прошлый запуск отдельным блоком" || bad "прошлый запуск не виден в журнале"
 
 echo "== экспорт и импорт"

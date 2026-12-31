@@ -60,6 +60,25 @@ else
 	bad "сборка конфига"
 fi
 
+echo "== статистика трафика"
+. "$LIB/lib/status.sh"
+totals="$(jq -nc '{connections:[{label:("a"*4096),uploadTotal:1}],downloadTotal:42,uploadTotal:9000000000}' | traffic_totals)"
+[ "$totals" = "9000000000 42" ] && ok "счётчики после большого списка" || bad "счётчики после большого списка"
+[ -z "$(echo '{}' | traffic_totals)" ] && ok "нет счётчиков" || bad "нет счётчиков"
+
+[ -z "$(echo '{"uploadTotal":-1,"downloadTotal":2}' | traffic_totals)" ] && ok "отрицательный счётчик отброшен" || bad "отрицательный счётчик"
+[ "$(echo '{"downloadTotal":0,"uploadTotal":0}' | traffic_totals)" = "0 0" ] && ok "нулевые счётчики" || bad "нулевые счётчики"
+if (
+	. "$LIB/lib/lifecycle.sh"
+	RUN="$tmp"
+	awk 'BEGIN {for(i=0;i<34000;i++) printf "%064d\n",i}' > "$RUN/sing-box.log"
+	exec 3>> "$RUN/sing-box.log"
+	rotate_log
+	echo after-rotation >&3
+	exec 3>&-
+	[ "$(wc -l < "$RUN/sing-box.log")" -eq 201 ] && [ "$(tail -n1 "$RUN/sing-box.log")" = after-rotation ]
+); then ok "запись после ротации"; else bad "запись после ротации"; fi
+
 echo "== пресеты (только выбранное)"
 build() { jq -n -L $LIB -f $LIB/build.jq --slurpfile servers "$tmp/servers.json" --argjson s "$1" --arg secret x --arg selected auto --arg logfile /tmp/vless.log; }
 B='"remote_dns":"1.1.1.1","bootstrap_dns":"77.88.8.8","block_quic":true,"tun_stack":"system","mtu":1400,"log_level":"warn"'
@@ -100,6 +119,9 @@ cj "режим «всё, кроме РФ»: .ru напрямую"        '.route
 cfg="$(build "{$B,\"scope\":\"all\",\"bypass_ru\":true,\"direct_domains\":[\"example.org\"]}")"
 cj "QUIC режется после правил «напрямую»"       '([.route.rules[]|.action=="reject"]|index(true)) > ([.route.rules[]|.outbound=="direct" and has("domain_suffix")]|index(true))'
 cj "reject-правило QUIC присутствует"           '[.route.rules[]|select(.action=="reject" and .port==443)]|length==1'
+cfg="$(build '{"direct_dns":"udp://dns.example.org:5353","remote_dns":"udp://1.1.1.1"}')"
+cj "UDP DNS по имени" '.dns.servers[] | select(.tag=="dns-direct") | .domain_resolver=="dns-bootstrap" and .server_port==5353'
+cj "UDP DNS по адресу" '.dns.servers[] | select(.tag=="dns-remote") | (has("domain_resolver")|not)'
 cfg="$(build "{$B,\"remote_dns\":\"https://cloudflare-dns.com/dns-query\",\"scope\":\"all\"}")"
 cj "DoH с доменным именем: domain_resolver=dns-bootstrap" '.dns.servers[] | select(.tag=="dns-remote") | .domain_resolver=="dns-bootstrap"'
 cj "dns-direct не задаёт detour=direct (совместимость с sing-box 1.13+)" '.dns.servers[] | select(.tag=="dns-direct") | (has("detour") | not)'
